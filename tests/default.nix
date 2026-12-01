@@ -388,6 +388,7 @@ in
   boat-eval = import ./boat-eval.nix { inherit pkgs self; };
   iso-boot = import ./iso-boot.nix { inherit pkgs self t; };
   pandacode-host = import ./pandacode-host.nix { inherit pkgs self t; };
+  panda-relay = import ./panda-relay.nix { inherit pkgs self t; };
   t3code-host = import ./t3code-host.nix { inherit pkgs self t; };
   panda-ckpt = import ../components/checkpoint/vmtest.nix { inherit pkgs self; };
   agent-env = import ../components/agent-env/vmtest.nix { inherit pkgs self; };

@@ -15,6 +15,21 @@ pick() {
   fuzzel --dmenu --prompt "$1 "
 }
 
+# notify MSG: show MSG in fuzzel until dismissed (Enter or Escape), wrapped
+# into rows that fit its window (fuzzel.ini width=40 characters): a fuzzel
+# prompt is a single line that cuts long text off. fnott (notifications) is
+# not used: Do not disturb pauses it, and this is the menu's own answer to
+# what the user just picked, shown where they look.
+notify_prompt='Panda (Enter closes) '
+notify_width=36
+notify_rows=10 # fuzzel.ini lines=10; longer messages scroll
+notify() {
+  rows=$(printf '%s\n' "$1" | fold -s -w "$notify_width" | sed 's/[[:space:]]*$//')
+  n=$(printf '%s\n' "$rows" | wc -l | tr -d ' ')
+  [ "$n" -le "$notify_rows" ] || n=$notify_rows
+  printf '%s\n' "$rows" | fuzzel --dmenu --prompt "$notify_prompt" --lines "$n" >/dev/null || true
+}
+
 # Yes/no prompt through fuzzel; succeeds only on "Yes".
 confirm() {
   [ "$(printf 'No\nYes\n' | pick "$1?")" = "Yes" ]
@@ -91,10 +106,251 @@ checkpoints() {
   esac
 }
 
+# relay = "self": this server is its own PandaCode relay; devices connect with
+# PandaCode's "Connect to PandaOS" (SSH, no code), there is nothing to sign in to.
+self_relay() {
+  [ "$(panda-connect status --json 2>/dev/null | jq -r '.relay // "connect"' 2>/dev/null)" = self ]
+}
+
+uuid_re='[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}'
+
+# is_uuid S: S is exactly one UUID-shaped device id (one line: grep -x
+# matches per line, so whitespace and newlines are refused first).
+is_uuid() {
+  case "$1" in
+    "" | *[![:graph:]]*) return 1 ;;
+  esac
+  printf '%s\n' "$1" | grep -Eqx "$uuid_re"
+}
+
+# is_request_id S: a pairing request id (base64url) or device id, as
+# `panda-connect approve` takes it.
+is_request_id() {
+  case "$1" in
+    "" | *[![:graph:]]*) return 1 ;;
+  esac
+  printf '%s\n' "$1" | grep -Eqx '[0-9A-Za-z_-]{1,128}'
+}
+
+# listed ROWS ID: ID is exactly the first column of one of ROWS.
+listed() {
+  printf '%s\n' "$1" | awk -v id="$2" '$1 == id { found = 1 } END { exit !found }'
+}
+
+# as_root_list ARGS: the output of `panda-connect ARGS` (which needs root).
+# First a non-interactive sudo; when that needs a password, a terminal asks
+# for it (sudo prompts on the terminal, the list goes to a private file) and
+# this waits for it. Fails, with a message, when neither worked.
+as_root_list() {
+  if out=$("$sudo" -n panda-connect "$@" 2>/dev/null); then
+    printf '%s\n' "$out"
+    return 0
+  fi
+  tmp=$(mktemp) || { notify "Could not create a temporary file"; return 1; }
+  # Not backgrounded: the menu continues once the terminal closes.
+  # shellcheck disable=SC2016 # $1.. expand in the inner sh, not here
+  foot --title "Panda: relay (sudo for panda-connect $1)" \
+    sh -c '"$1" panda-connect "$3" >"$2" && exit 0; echo "panda-connect $3 failed; press Enter"; read -r _; exit 1' \
+    sh "$sudo" "$tmp" "$1" || { rm -f "$tmp"; notify "panda-connect $1 needs sudo; it did not run"; return 1; }
+  cat "$tmp"
+  rm -f "$tmp"
+}
+
+# device_rows [grantable]: the rows of `panda-connect devices` (on stdin) to
+# offer, by ACCESS (the second column). This server's own host ("host") never:
+# it is not granted access, and revoking it signs the host out (panda-connect
+# revoke still can). With grantable, only devices that have opened this server
+# (pending, view, control, full, blocked): `grant` needs the key the device
+# asked with, so "-" (never opened), "new-key" (not yet with its new key) and
+# "?" (grants unreadable) cannot be granted yet.
+device_rows() {
+  grep -E "^$uuid_re([[:space:]]|\$)" | awk -v only="${1-}" '
+    $2 == "host" { next }
+    only == "grantable" && $2 !~ /^(pending|view|control|full|blocked)$/ { next }
+    { print }'
+}
+
+# pick_device PROMPT [grantable]: a paired device's id, picked from
+# `panda-connect devices` (device_rows decides which are offered). Fails,
+# after saying why, on Escape, no devices, or an invalid or unknown id
+# (fuzzel also returns typed text that matches no row, the host's included).
+pick_device() {
+  list=$(as_root_list devices) || return 1
+  rows=$(printf '%s\n' "$list" | device_rows "${2-}")
+  if [ -z "$rows" ]; then
+    if [ "${2-}" = grantable ]; then
+      notify "No device has opened this server yet: open it once in PandaCode on that device, then grant"
+    else
+      notify "No paired devices"
+    fi
+    return 1
+  fi
+  entry=$(printf '%s\n' "$rows" | pick "$1") || return 1
+  id=${entry%%[[:space:]]*}
+  if ! is_uuid "$id"; then
+    notify "Not a device id: $id"
+    return 1
+  fi
+  if ! listed "$rows" "$id"; then
+    notify "No device to offer with id $id"
+    return 1
+  fi
+  printf '%s\n' "$id"
+}
+
+# pick_level [none|approve-only]: an access level for `panda-connect grant` or
+# `approve --grant`, Control first (the default). With none, also "No access"
+# (prints none: ungrant); with approve-only, "No access yet" (prints none:
+# approve --no-grant). Fails,
+# after saying why, on Escape or typed text that is no level.
+pick_level() {
+  case "${1-}" in
+    none) none_entry="No access: back to waiting for approval" ;;
+    approve-only) none_entry="No access yet: approve only, grant later" ;;
+    *) none_entry= ;;
+  esac
+  entry=$(printf '%s\n' "Control: also send, steer, stop, answer approvals" \
+    "View: read only" "Full: also start tasks, merge pull requests, act as a bot" \
+    ${none_entry:+"$none_entry"} | pick "access>") || return 1
+  case "$entry" in
+    "Control:"*) echo control ;;
+    "View:"*) echo view ;;
+    "Full:"*) echo full ;;
+    "No access"*) [ -n "$none_entry" ] && echo none ;;
+    *) notify "Not an access level: $entry"; return 1 ;;
+  esac
+}
+
+# change_access: give a device that has opened this server another access
+# level on this host, or take it back (it stays paired; Revoke removes it).
+change_access() {
+  id=$(pick_device "device>" grantable) || return 0
+  level=$(pick_level none) || return 0
+  if [ "$level" = none ]; then
+    confirm "Take back access of PandaCode device $id" && term relay panda-connect ungrant "$id"
+  else
+    term relay panda-connect grant "$id" "$level"
+  fi
+}
+
+# pick_request: a waiting pairing request's id, from `panda-connect pending`.
+pick_request() {
+  list=$(as_root_list pending) || return 1
+  rows=$(printf '%s\n' "$list" | grep -E '^[0-9A-Za-z_-]{20,128}[[:space:]]')
+  if [ -z "$rows" ]; then
+    notify "No pairing requests waiting"
+    return 1
+  fi
+  entry=$(printf '%s\n' "$rows" | pick "request to approve>") || return 1
+  id=${entry%%[[:space:]]*}
+  if ! is_request_id "$id"; then
+    notify "Not a request id: $id"
+    return 1
+  fi
+  if ! listed "$rows" "$id"; then
+    notify "No waiting request with id $id"
+    return 1
+  fi
+  printf '%s\n' "$id"
+}
+
+# The own relay's actions. Those needing root ask for the password in the
+# terminal (panda-connect re-runs itself through sudo).
+own_relay() {
+  case "$(printf '%s\n' "Connect a device" "Approve a request" Devices "Change device access" "Revoke device" \
+    "Revoke and block" "Waiting requests" "Deny all waiting" "New connect secret" "Enroll host again" \
+    Status "Relay logs" | pick "relay>")" in
+    # Addresses, SSH user and port, HTTPS endpoint to enter in PandaCode; no code, no sudo.
+    # The page's Approve only signs a device in: no page grants access here (that
+    # takes root). "Approve a request" approves with a level; "Change device access"
+    # grants a device the page approved, once it has opened this server.
+    "Connect a device") term relay panda-connect info ;;
+    # As root (sudo in the terminal): an SSH request with the connect secret
+    # (no code) is approved right there, Control offered with it; any other gets
+    # a code bound to the request picked (never an unbound one) to type on its
+    # page. The terminal then waits for the device to open this host and grants
+    # it the level picked, or only approves (grant later: Change device access).
+    "Approve a request")
+      id=$(pick_request) || return 0
+      level=$(pick_level approve-only) || return 0
+      if [ "$level" = none ]; then
+        term relay panda-connect approve --no-grant -- "$id"
+      else
+        term relay panda-connect approve --grant "$level" -- "$id"
+      fi ;;
+    "Devices") term relay panda-connect devices ;;
+    "Change device access") change_access ;;
+    # Removes the device from the relay and takes back its access on this host,
+    # so pairing it again starts from pending.
+    "Revoke device")
+      id=$(pick_device "device to revoke>") || return 0
+      confirm "Revoke PandaCode device $id (unpair it and take back its access)" &&
+        term relay panda-connect revoke "$id" ;;
+    # The same, but this host blocks the device: paired again under the same id,
+    # it gets nothing here (not even a Control offer) until root grants it again.
+    "Revoke and block")
+      id=$(pick_device "device to revoke and block>") || return 0
+      confirm "Revoke and block PandaCode device $id (unpair it; this server refuses it until granted again)" &&
+        term relay panda-connect revoke "$id" --block ;;
+    # Pairing requests waiting on the approval page.
+    "Waiting requests") term relay panda-connect pending ;;
+    "Deny all waiting")
+      confirm "Deny every pairing request waiting for approval" && term relay panda-connect clear ;;
+    # Paired devices stay signed in; waiting SSH pairings are denied.
+    "New connect secret")
+      confirm "Replace the connect secret (waiting SSH pairings are denied)" &&
+        term relay panda-connect rotate-secret ;;
+    # After Sign out (or a revoked host): enroll with this relay again, no code.
+    # Already enrolled, it shows the same as "Connect a device".
+    "Enroll host again") term relay panda-connect sign-in --self ;;
+    "Status") term relay panda-connect status ;;
+    "Relay logs") term relay journalctl -u panda-relay -n 200 ;;
+  esac
+}
+
+# The SSH host key fingerprints `panda-connect info` prints, shown in the menu
+# itself (no terminal): compare with the one PandaCode asks you to trust.
+host_key_fingerprints() {
+  keys=$(panda-connect host-keys 2>/dev/null) || keys=
+  if [ -z "$keys" ]; then
+    notify "No SSH host keys found in /etc/ssh (is sshd enabled?)"
+    return 0
+  fi
+  printf '%s\n' "$keys" | pick "SSH host keys (compare with PandaCode)>" >/dev/null || true
+}
+
 connect() {
-  case "$(printf '%s\n' "Sign in" Status Logs "Full access on" "Full access off" "Sign out" |
+  if self_relay; then
+    first="Own relay: connect a device"
+    own=
+  else
+    first="Sign in"
+    # Turn on this server's own relay (relay = "self"): panda-connect own-relay on
+    # writes it into /etc/pandaos/extra.nix and rebuilds, in a terminal (sudo).
+    # Offered only when this PandaCode has own-relay support (own-relay check,
+    # no root); otherwise a tagged entry explains, with no sudo prompt.
+    if panda-connect own-relay check >/dev/null 2>&1; then
+      own="Turn on own relay"
+    else
+      own="Own relay: needs a newer PandaCode"
+    fi
+  fi
+  case "$(printf '%s\n' "$first" ${own:+"$own"} "SSH host key fingerprint" Devices "Change device access" Status Logs \
+    "Full access on" "Full access off" "Sign out" |
     pick "pandacode>")" in
     "Sign in") term pandacode panda-connect sign-in ;;
+    "Own relay: connect a device") own_relay ;;
+    "Turn on own relay")
+      confirm "Turn on this server's own PandaCode relay (writes /etc/pandaos/extra.nix, then rebuilds)" &&
+        term pandacode "$sudo" panda-connect own-relay on ;;
+    # No sudo: what is missing and how to get a build with own-relay support.
+    "Own relay: needs a newer PandaCode")
+      notify "This server's PandaCode has no own-relay support yet: it needs a newer (custom) PandaCode build first. The terminal shows how (panda-connect info)."
+      term pandacode panda-connect info ;;
+    "SSH host key fingerprint") host_key_fingerprints ;;
+    # Devices and their access on this host (grants), both relays.
+    "Devices") term pandacode panda-connect devices ;;
+    "Change device access") change_access ;;
     "Status") term pandacode sh -c 'panda-connect status --json | jq .' ;;
     "Logs") term pandacode panda-connect logs ;;
     "Full access on")
@@ -138,6 +394,11 @@ t3_connect() {
     "Sign out") confirm "Sign this box out of T3 Code Connect" && term t3code t3-connect sign-out ;;
   esac
 }
+
+# Sourced by test-panda-menu.sh for its functions: no menu.
+if [ -n "${PANDA_MENU_LIB-}" ]; then
+  return 0
+fi
 
 choice=$(printf '%s\n' \
   "Network" \

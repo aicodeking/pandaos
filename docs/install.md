@@ -163,7 +163,9 @@ put passwords, tokens or API keys in it; reference root-only files instead.
 ## After the first boot
 
 On tty8, first boot offers to connect the box when a network is up: PandaCode Connect (`p`),
-T3 Code Connect (`t`), both (`b`), or skip (`N`). Skipped steps can be run later as below.
+T3 Code Connect (`t`), both (`b`), or skip (`N`). Skipped steps can be run later as below. With
+`services.pandacode-host.relay = "self"` it offers no PandaCode sign-in or code (the box is its own
+relay and enrolls its host by itself); it prints what to enter in PandaCode instead (see below).
 
 1. Connect to the network: wired works out of the box, use `nmtui` for wifi.
 2. Connect the box to PandaCode: `sudo panda-connect sign-in`, open the GitHub link it prints and
@@ -174,6 +176,68 @@ T3 Code Connect (`t`), both (`b`), or skip (`N`). Skipped steps can be run later
    ssh without a tty or from a script: `sudo panda-connect sign-in --no-wait`, then
    `journalctl -u pandacode-sign-in -o cat` for the code. After you approve it, the unit records the
    sign-in and starts `pandacode-host` by itself; codes expire after 15 minutes.
+   **Own relay instead of GitHub:** with `services.pandacode-host.relay = "self";` in a NixOS
+   module at `/etc/pandaos/extra.nix` (create it if missing; see
+   [agents.md](agents.md#your-own-relay-relay--self) for the module), the box itself is the PandaCode relay (`panda-relay.service`) and
+   enrolls the host with it at boot, so there is nothing to approve here. One click does it too:
+   the desktop menu's *PandaCode Connect* > *Turn on own relay* (or `sudo panda-connect own-relay on`)
+   asks for your password, adds that line to `/etc/pandaos/extra.nix` (once; an existing module
+   there is kept and imported unchanged, a copy saved as `extra.nix.before-own-relay`), adds you
+   (the login user who ran it, e.g. the one you chose at install instead of `panda`) to
+   `services.panda-relay.connectUsers` in the same module so you can pair over SSH, runs
+   `nixos-rebuild switch --flake /etc/pandaos#pandaos` in a terminal and prints what to enter in
+   PandaCode when it is done. It refuses a PandaCode build without own-relay support (the menu
+   then shows *Own relay: needs a newer PandaCode* instead, with no password prompt), and a failed
+   rebuild that switched nothing puts the previous `extra.nix` back. To connect a device,
+   click *Connect to PandaOS* in PandaCode and enter this server; your browser opens the server's
+   approval page. `panda-connect info` (also on the tty8 first-boot console and in the desktop
+   menu) prints a short screen with what to enter: this server's reachable addresses, the SSH
+   user and port, the SSH host key fingerprint to compare when PandaCode asks you to trust the
+   server, and what to click on the page. `panda-connect info --all` prints the full guide: the
+   host name, every host key, users outside the group, granting later, and the HTTPS endpoint if
+   one is configured. The tty8 console waits for Enter before it switches away. Over **SSH** (the default: host name or address plus your SSH
+   user, e.g. `panda`) the page needs **no code**, only the confirmation PandaCode shows, as long as your user is in the
+   `panda-connect` group (`panda` is by default; more via `services.panda-relay.connectUsers`):
+   PandaCode reads the relay's connect secret over that SSH login. Easiest is to connect as
+   `panda`, the default user, which is in the group already. Other users outside the
+   `panda-connect` group cannot reach the SSH tunnel page (permission denied on the socket) and
+   must use the HTTPS page with a code; add them to `connectUsers` to let them pair over SSH
+   (`sudo panda-connect own-relay on`, run as that user, adds them; `panda-connect own-relay check`
+   says whether you are one).
+   On that page type the confirmation PandaCode's *Connect to PandaOS* dialog shows and click
+   **Approve**: that signs the device in, with no access on this server yet (no page grants
+   access; that takes root). To give it Control in the same step, run as root on the server
+   instead `sudo panda-connect approve REQUEST-ID --grant control` (the page and the dialog print
+   it with the id): the device gets Control once it signs in. Or grant it afterwards, in this
+   order: 1. approve on the page in your browser (above); 2. in PandaCode on that computer, open
+   the server by choosing it under **Run on** (the dialog's last step offers it), so the server's
+   host records this computer (it grants nothing to a device it has never seen); 3. grant Control:
+   click **Grant Control** in PandaCode's
+   dialog (it runs the grant over SSH with your sudo password), or run `sudo panda-connect grant
+   DEVICE-ID control` on the server (ids: `sudo panda-connect devices`), or pick *PandaCode
+   Connect* > *Change device access* in the desktop menu. Control
+   lets it follow and steer tasks already running here (send, stop, answer approvals); it cannot
+   start new tasks. To start tasks the device needs **Full**: the same, with *Full* or
+   `sudo panda-connect grant DEVICE-ID full`. Over **HTTPS** (with
+   `services.panda-relay.publicHost`) the page shows a request id: run
+   `sudo panda-connect approve REQUEST-ID --grant control` (`sudo panda-connect approve` alone lists what is
+   waiting; the desktop's *Approve a request* picks the request and asks the access level) and
+   type the code it prints. That code approves only that request, after the command
+   showed you the device name and key fingerprint, and the command then already grants the device
+   Control once it opens the server (`--grant view|full` for another level; no separate grant).
+   `sudo panda-connect pair` still prints an unbound code that works on whichever request it is
+   typed into and grants nothing; prefer `approve`.
+   Before you approve, check that the device name and Key fingerprint on the page match what PandaCode shows;
+   the Relay ID is for information only. This needs a PandaCode build whose `pandacode serve`
+   supports `--device-json` and `--relay-token-file` (no published release has *Connect to
+   PandaOS* yet; today a local or branch build), which PandaOS
+   does not pin: set `services.pandacode-host.package` as in
+   [Running a newer PandaCode](agents.md#running-a-newer-pandacode). The host units check the
+   build's `pandacode serve --help` at start and refuse one that lacks own-relay support, saying
+   so. The host talks to its relay only through the relay's host socket
+   `/run/panda-relay/host.sock` (group `panda-relay-host`: the relay and the host's user), never
+   `127.0.0.1:8790`, and stops whenever the relay stops. See
+   [agents.md](agents.md#your-own-relay-relay--self).
 3. Check the state with `panda-connect status`. The box now shows up as a computer in PandaCode.
    **T3 Code**, instead of or as well as PandaCode: `sudo t3-connect sign-in` links the box to
    T3 Code Connect (open the link on your phone or laptop and approve the code; over ssh use

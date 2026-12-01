@@ -147,6 +147,7 @@ These checks do not replace the CI `pandacode-host` NixOS VM test.
 
 ## Fallback
 
-In `package.nix`, set `useSlim = false;` to get the old plain
-`appimageTools.wrapType2` (default FHS set, full locales, appimage-exec).
-There is no module option.
+Call `package.nix` with `pandacodeSlim = false` (for example
+`options.services.pandacode-host.package.default.override { pandacodeSlim = false; }`)
+to get the old plain `appimageTools.wrapType2` (default FHS set, full locales,
+appimage-exec). There is no module option.

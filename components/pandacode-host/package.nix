@@ -2,6 +2,11 @@
 # Bump: change version, then hash = SRI of the release's
 # PandaCode-Linux-x86_64.AppImage.sha256 (`nix hash convert --to sri sha256:<hex>`).
 #
+# Another release without touching the pin: the module's default package has
+# `.override { pandacodeVersion; pandacodeHash; pandacodeSlim; pandacodeAppImage; }` (see
+# docs/agents.md, "Running a newer PandaCode"). Arguments are prefixed so
+# callPackage never fills them from pkgs.
+#
 # The AppImage bundles WebKitGTK, GTK and almost all of their deps, so the
 # FHS env only needs the libraries it leaves to the host (excludelist), not
 # appimageTools' default set. See slim-notes.md for the inventory; recheck
@@ -15,18 +20,30 @@
   emptyDirectory,
   fetchurl,
   writeShellScript,
+  pandacodeVersion ? "0.3.75",
+  # sha256 3231f46c23b0a4eba9f26b7a93cffe5f6d389ee66618f2e35513c75914f72db4
+  pandacodeHash ? "sha256-MjH0bCOwpOup8mt6k8/+X204nuZmGPLjVRPHWRT3LbQ=",
+  # false = appimageTools' default FHS library set (+1 GB, known to work).
+  pandacodeSlim ? true,
+  # A local or branch build instead of a release download: a store path of its
+  # PandaCode-Linux-x86_64.AppImage (e.g. pkgs.requireFile after
+  # `nix-store --add-fixed sha256`); pandacodeHash is then unused and
+  # pandacodeVersion only a label.
+  pandacodeAppImage ? null,
 }:
 let
-  version = "0.3.75";
-  # false = appimageTools' default FHS library set (+1 GB, known to work).
-  useSlim = true;
+  version = pandacodeVersion;
+  useSlim = pandacodeSlim;
 
   pname = "pandacode";
-  src = fetchurl {
-    url = "https://github.com/aicodeking/pandacode/releases/download/v${version}/PandaCode-Linux-x86_64.AppImage";
-    # sha256 3231f46c23b0a4eba9f26b7a93cffe5f6d389ee66618f2e35513c75914f72db4
-    hash = "sha256-MjH0bCOwpOup8mt6k8/+X204nuZmGPLjVRPHWRT3LbQ=";
-  };
+  src =
+    if pandacodeAppImage != null then
+      pandacodeAppImage
+    else
+      fetchurl {
+        url = "https://github.com/aicodeking/pandacode/releases/download/v${version}/PandaCode-Linux-x86_64.AppImage";
+        hash = pandacodeHash;
+      };
   # The same derivation wrapType2 extracts internally.
   extracted = appimageTools.extract { inherit pname version src; };
 

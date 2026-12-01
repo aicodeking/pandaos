@@ -37,6 +37,7 @@ What we do not defend against:
 |---|---|
 | Inbound | nftables firewall on. Only ssh (22) is open. ssh: keys only, no passwords, no root login, `MaxAuthTries 3`, and `sshguard` blocks repeat offenders. |
 | Outbound | `pandacode-host` (once signed in) dials out to PandaCode Connect; `t3code-host` (once signed in to T3 Code Connect) dials out to the T3 Connect relay through `cloudflared`; the optional `panda-agentd` dials out to its relay. Nothing has to be opened or forwarded for agents. |
+| Self-hosted relay (opt-in) | With `services.pandacode-host.relay = "self"`, `panda-relay` listens on Unix sockets in `/run/panda-relay` (the local PandaCode host uses only `host.sock`) and on `127.0.0.1:8790`; no port is opened. Devices reach it over SSH (a tunnel to `/run/panda-relay/tunnel.sock`), or through Caddy on 443 (80 for ACME) when `services.panda-relay.publicHost` is set. See [Self-hosted relay](#self-hosted-relay-relay--self). |
 | Local only | `panda-browser`, if enabled, serves CDP on `127.0.0.1:9222` only. `t3code-host`, once started, listens on `127.0.0.1:3773` only (`lan` and `openFirewall` are off by default); reach it through Connect, an SSH tunnel or Tailscale Serve ([t3code.md](t3code.md#security-model)). |
 
 > v0.1.0 already had the firewall on with only ssh open and ssh key-only, but it shipped the user
@@ -46,9 +47,40 @@ What we do not defend against:
 
 **Trust model: the owner's GitHub account.** `panda-connect sign-in` runs PandaCode's GitHub device
 flow (identity only, no repository scopes). The box joins the PandaCode Connect account of whoever
-approves it, and every device signed in to that account can see the box and start, steer and approve
-tasks on it. Only approve the code with your own account, and sign out (`panda-connect sign-out`)
+approves it, and every device signed in to that account can see the box. What a device may do on it
+is the grant the host gives it, not the sign-in: a new device starts pending (see the next
+paragraph). Only approve the code with your own account, and sign out (`panda-connect sign-out`)
 before handing the box on. PandaCode keeps the GitHub token only long enough to sign in.
+
+PandaCode's host keeps its own **device grants** (`connect-grants.json` in its data directory):
+a device it sees for the first time, or one whose key changed, starts **pending** and every request
+from it is refused ("Waiting for approval on <host>.") until the host gives it a scope, **View**,
+**Control** (also send, steer, stop, answer approvals, but not start tasks) or **Full** (also start
+tasks, merge pull requests and act as a bot; only Full can start tasks; Full access for tasks,
+without approval prompts, is the separate `panda-connect full-access on`). On a desktop PandaCode that is Settings → Remote access; on this
+box it is `sudo panda-connect grant DEVICE-ID view|control|full` (`ungrant` takes it back), the
+desktop menu's *PandaCode Connect* > *Change device access*, or, with the own relay, the level
+`approve` grants after the pairing ([agents.md](agents.md#device-access-grants)). These call
+PandaCode's own `pandacode serve --grant/--revoke` as the host user (`agent`, its `HOME`), so the
+grants file stays the host user's and PandaCode's locking and validation apply. The one exception
+is `revoke --block`: `pandacode serve` cannot block, so `panda-connect` writes the blocked entry into
+`connect-grants.json` itself, as the host user, under the same exclusive lock PandaCode takes
+(`connect-grants.lock`), atomically, and only if the file reads as a grants store. Through `panda-connect` only root grants (the commands re-run
+through `sudo`, which `agent` cannot use), but that is not a boundary: the grants file lives in
+the host user's data directory under `/var/lib/agent`, which every task running as `agent` can
+write, so a (prompt-injected) task can run `pandacode serve --grant` itself or edit the file and
+give any device it knows of any level, or undo an `ungrant` or a block. Grants are a convenience on a box whose
+tasks you trust, not a control against them. The durable control is the relay: with the own
+relay, `sudo panda-connect revoke DEVICE-ID` removes the device at the relay (its token stops
+working; the relay's admin socket is root-only), so no grant lets it in again, and also takes
+back its host grant so pairing the same id and key again starts pending (`--block`: blocked). With the hosted relay,
+remove the device from your PandaCode account's devices. A grant binds to the device id and the key it asked the host with: a
+device must have opened the host once (it is then listed as pending) and a changed key falls back
+to pending. `approve --grant` grants only when the host lists the approved device id under the
+key fingerprint the relay showed for the approved request; a record of that id under any other
+key is left alone and the command says so. The device id and level are validated before anything
+runs. Grant the least level that does the job: View to watch, Control to steer, Full only for a
+device you would trust to start work on this box.
 
 **Encryption between devices.** Each device has its own X25519 key; PandaCode encrypts the frames
 between your devices, and the Connect relay forwards them and stores no task content (see PandaCode's
@@ -73,6 +105,238 @@ in `wheel`.
 system is read-only to them (`ProtectSystem=strict`, private `/tmp` and devices). Treat everything in
 `/var/lib/agent` as reachable by every task, including the tokens of the agent CLIs logged in there.
 The `agent-env` VM test checks that `agent` cannot list `/home/panda` or touch `/home/panda/.bashrc`.
+
+### Self-hosted relay (`relay = "self"`)
+
+**Today this needs a custom PandaCode build:** no published PandaCode release has own-relay
+support yet, and the host units refuse to start without it (`pandacode-relay-check`; see the
+release dependency below).
+
+**Trust model: root on this server, and SSH logins in the `panda-connect` group.** With
+`services.pandacode-host.relay = "self"`, no GitHub account or hosted relay is involved. A device
+joins only after someone approves it on the relay's `/connect` page, which PandaCode's *Connect to
+PandaOS* opens in the browser:
+
+- **Over SSH** (the default) the page needs no code, but it does need the **confirmation**
+  (6 characters, `XXX-XXX`) that only PandaCode's *Connect to PandaOS* dialog shows, typed on the
+  page for Approve and for Deny alike; and that only for a pairing that was started on the tunnel
+  socket `/run/panda-relay/tunnel.sock` with proof of the relay's **connect secret**. sshd connects to that socket as the logged-in user (0660, group `panda-connect`), and
+  PandaCode reads the secret over the same SSH login from `/run/panda-relay/relay-secret` (0640,
+  group `panda-connect`), so getting a codeless page took an SSH key login as a member of
+  `panda-connect`. By default that is only the admin user `panda`
+  (`services.panda-relay.connectUsers`); everyone else, including the `agent` user that tasks run
+  as, gets permission denied on both: users outside the group cannot reach the SSH tunnel page
+  and must use the HTTPS page (`publicHost`) with a code. Adding a user to `panda-connect` lets
+  them connect devices to this server.
+- **The confirmation is not a human check either.** The connect secret stands in for the code,
+  and the confirmation only ties the page to the start that returned it. Anyone who can read the
+  secret, a person or any program running as a `panda-connect` member (an SSH session's script, a
+  compromised laptop holding that user's SSH key), can start a codeless request on the tunnel, read
+  the confirmation from the start's reply and post the approval form with it; nothing proves a
+  person looked at the page. What the confirmation does stop is a page reached some other way (a
+  request someone else started, a local user of your computer opening the tunnel's browser port)
+  being approved or denied without the dialog in front of you. The page says so and asks you to
+  approve nothing but a pairing you just started, with the key fingerprint PandaCode shows. What guards
+  codeless approval is therefore exactly the SSH key logins of `panda-connect` members plus the
+  0640 secret file.
+- **`panda-connect` members can approve a sign-in, not grant host access.** The page's **Approve**
+  only signs the device in to the relay: no approval page grants anything on this server's host,
+  and the relay ignores any grant an older page's form asks for (it approves without a
+  grant). So a member of `panda-connect` (or a script holding their SSH key) can sign a device of
+  their choosing in, and this server's host then lists it as pending ("Waiting for approval") and
+  serves it nothing. Access on the host takes root, over the relay's root-only admin socket or as
+  the host user: `sudo panda-connect approve REQUEST-ID --grant control` approves the waiting
+  request and has the relay offer Control, which the host applies once the device signs in (the
+  only way an approval binds a host grant; the page prints this command), or
+  `sudo panda-connect grant DEVICE-ID view|control|full` once the device has opened the server.
+  PandaCode's Connect to PandaOS dialog runs that `grant` (or `own-relay on`) itself over SSH with
+  `sudo -S` when you give it the password, so it still takes root. `sudo panda-connect
+  rotate-secret` also withdraws every Control offer not yet applied.
+- **Without the secret, a code bound to the request.** Over HTTPS (`publicHost`), on the TCP port,
+  and on the tunnel socket without the secret the page wants a code. `sudo panda-connect approve
+  REQUEST-ID` (the relay's `approve-code`; the page prints the exact command) shows the waiting
+  request's device name, platform, key fingerprint and origin, then mints a code that approves
+  only that request, on any page. `sudo panda-connect pair` still mints an **unbound** code that
+  approves whichever request it is typed into; the relay accepts it only off the SSH tunnel (the
+  HTTPS page and the TCP port), because any local user of the client machine can open the
+  tunnel's local forward and start a request there. Codes are 10 characters (50 bits), work once,
+  expire after 10 minutes, and 5 wrong codes (or confirmations) end a pairing request that needs a
+  code. A codeless request (one PandaCode started over the tunnel with the secret) is never ended
+  by wrong answers, even when its page is opened off the tunnel and asks for a code: there they
+  count per browser (page) session, 5 lock that session only and a reload starts a new one, so
+  whoever learns the request id cannot end it for you; the auth rate limit bounds the guesses.
+  Pairing attempts are rate limited per client address and globally.
+- **What approval grants: a relay sign-in, not access to the host.** Approving marks one pairing
+  request approved; nothing is registered yet. The PandaCode that started it then polls
+  `POST /v1/auth/pair` with the request's **verifier** (the secret behind the `challenge` it sent
+  at the start, which never leaves that app), and only that poll registers the device id and public
+  key shown on the page at the relay and returns its relay token. So an approval cannot be redeemed
+  by whoever loaded the page, and the device that gets in is the key you checked. The device can
+  then reach the host through the relay, but the host treats it as **pending** until it grants it
+  a scope (the device grants under [PandaCode Connect](#pandacode-connect)): `sudo panda-connect
+  approve ID` grants Control (or `--grant view|full`; `--no-grant` grants nothing) once the host
+  has seen the approved device under the approved key, and `sudo panda-connect grant` /
+  `ungrant` change it later (tasks as `agent` can too, see [PandaCode Connect](#pandacode-connect)).
+  It stays registered at the relay until `sudo panda-connect revoke ID`, which also takes back its
+  host grant.
+
+**The connect secret.** 256 bits (43 base64url characters), random and kept in the relay's
+`state.json` next to (but separate from) the token-signing secret, so it is stable across
+restarts. The relay writes it at start to `/run/panda-relay/relay-secret` (`--secret-file`; created
+0600, then given the `panda-connect` group and 0640, then renamed into place, so no other group
+ever sees it) and never sends it: `GET /v1/relay` and the pages do not contain it. PandaCode never
+sends it either: it asks the tunnel for a nonce (`POST /v1/pair/nonce`, single use, valid 60
+seconds, issued only on the tunnel socket) and sends `secretProof` = {nonce, HMAC-SHA256 of
+`pandaos-relay connect-secret v1|NONCE|CHALLENGE` keyed with the secret} with
+`POST /v1/pair/start`, so the proof is bound to that pairing's challenge and cannot be replayed.
+A start on the tunnel socket with a valid proof is codeless; a wrong proof is refused (403), an
+expired or reused nonce too (403), and the secret sent as-is (`secret`, what older PandaCode builds
+did) is refused (400) without being compared. The proof is ignored on TCP and the proxy socket,
+which always need a code. Reaching the tunnel alone is not enough on purpose: on macOS and Linux PandaCode forwards
+the tunnel to a private local Unix socket (only its user can open it) and opens a `127.0.0.1`
+browser port only while a pairing waits; on Windows it keeps a plain local TCP forward
+(`ssh -L PORT:...tunnel.sock`) open. Any local user of that machine can reach such a TCP port
+while it is open, but not the secret. Codeless approval happens only on the tunnel page itself
+(the CSRF token is bound to the listener). Anyone who can read the secret and reach the tunnel can
+sign a device in, but not give it access on the host (that takes root, above). `revoke` alone does
+not cut a person off: the device is pending again on the host, and anyone who still has SSH and
+`panda-connect` membership can pair it (or another device) again, with no host access until root
+grants it. `sudo panda-connect revoke DEVICE-ID --block` also blocks that device id on the host:
+paired again, it is refused whatever its key, and not even root's `approve --grant control` offer
+applies to it, until root runs `grant` (or `ungrant`, back to pending). To cut a person off, also
+remove their SSH access and `panda-connect` membership, then run `sudo panda-connect rotate-secret`. To rotate it,
+run `sudo panda-connect rotate-secret` (for example after removing someone from `panda-connect`):
+the relay saves a new secret, replaces the file atomically (a new file with the same mode and group,
+renamed over the old one, so a new inode) and denies the
+codeless requests still waiting; paired devices and the host stay signed in.
+
+**Pending requests are capped.** At most 20 pairing requests wait for approval per listener (TCP,
+tunnel, proxy), and at most 3 per client address on TCP and the proxy socket (the tunnel's peers
+are all local, so it has only the listener cap). A new request from the same client for the same
+device replaces its earlier one. Denied requests free their slot at once: `sudo panda-connect
+pending` lists what waits, `sudo panda-connect deny ID` (request or device id) and
+`sudo panda-connect clear` deny them; otherwise they expire after 10 minutes. A flood therefore
+fills one listener's pool, never the others.
+
+A paired device can see the host, and does on it what the host's grant for it allows, as with
+Connect: nothing until it is granted (new devices start pending). Before you approve, check that the device name and Key fingerprint on the page match what PandaCode shows,
+review `sudo panda-connect devices` (with each device's ACCESS on this host) now and then,
+`sudo panda-connect ungrant ID` a device that no longer needs access, and `sudo panda-connect
+revoke ID` anything you do not recognise (`ungrant` is undone by any task that writes the grants
+file; `revoke` is enforced by the relay). The page's **Relay ID** is for information only: it names the relay so you can
+tell relays apart; anyone can read it (`GET /v1/relay`) and it authenticates nothing. What proves
+you reached your server is its SSH host key (over SSH) or its HTTPS certificate: the first time
+PandaCode asks you to trust the host key, compare it with the SHA256 fingerprint
+`panda-connect info` (and the first-boot console) prints (`panda-connect host-keys` lists every
+key), or read them on the server with
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+
+- **Only root mints codes and signs devices in.** The relay runs as its own user `panda-relay`. Its admin socket
+  (`/var/lib/panda-relay/admin.sock`, 0600) and its state (`/var/lib/panda-relay`, 0700;
+  `state.json`, 0600, holds the token-signing secret) are closed to everyone else, including the
+  `agent` user. `panda-connect approve|pair|devices|grant|ungrant|revoke|pending|deny|clear|rotate-secret` re-run
+  themselves through `sudo`, which `agent` cannot use.
+- **Group-guarded endpoints.** `/run/panda-relay` is 0711 (reachable, not listable). The tunnel
+  socket, `/run/panda-relay/relay-id` (0640, the relay id: an informational label, also public via
+  `GET /v1/relay`, that authenticates nothing) and `/run/panda-relay/relay-secret` (0640, the connect
+  secret) belong to `panda-connect`; the proxy socket
+  `/run/panda-relay/proxy.sock` (0660) belongs to `panda-relay-proxy`, whose only member is Caddy
+  (and only with `publicHost`). The codeless page keeps every browser check (CSRF token bound to
+  the request and the listener, `Origin`, `Sec-Fetch-Site`, a `SameSite=Strict` cookie, the `Host`
+  allowlist), so a web page you visit cannot approve through your open tunnel.
+- **Who `X-Forwarded-For` and `X-Forwarded-Proto` are trusted from.** Only the proxy socket, which
+  is why Caddy must `reverse_proxy unix//run/panda-relay/proxy.sock` (the module does) and never
+  the TCP port. Caddy replaces any client-sent `X-Forwarded-For` with the real client address (no
+  `trusted_proxies`), so rate limits apply per real client, and sets `X-Forwarded-Proto: https`,
+  which makes the page's cookie `Secure` and its `Origin` check expect `https://`. On
+  `127.0.0.1:8790` both headers are ignored and the peer address counts; on the tunnel socket
+  nothing forwarded counts and the scheme is always `http`. Rate-limit keys are namespaced per listener, so a
+  forwarded `127.0.0.1` is never the local host.
+- **The host signs in over the admin socket, not the rate-limited code endpoint.**
+  `POST /v1/auth/code` on `127.0.0.1:8790` shares one attempt budget (10 a minute) with every
+  local user, so any of them could make boot-time enrollment fail with 429. Instead
+  `panda-relay-host-enroll` (root) takes the host's device id and public key from
+  `pandacode serve --device-json` (run as the host user) and has the relay sign that device in
+  through the admin socket's `sign-in-host`, which has no budget and only root reaches.
+- **The host never talks to the relay over TCP.** Every call and its WebSocket go through
+  `/run/panda-relay/host.sock` (`PANDACODE_RELAY_SOCKET`; 0660, group `panda-relay-host`, whose only
+  members are the relay and the host's user), never `127.0.0.1:8790`: while the relay is down any
+  local user could bind that port and pose as the relay. At enrollment PandaCode checks that the
+  relay at the socket publishes the `proofKey` the admin socket's `sign-in-host` named and answers a
+  fresh challenge for it, and records socket and key (`ownRelay`); on every connection the relay must
+  answer a fresh `POST /v1/relay/attest` for that key (served on the host socket only) before the host
+  applies the Control grant root's `approve --grant control` offers, and then only to a device it
+  has no decision for yet (never to a blocked one). A host enrolled before the socket existed applies no offer
+  until `panda-relay-host-enroll` (boot, or `sudo panda-connect sign-in --self`) enrolls it again.
+  `pandacode-host` is bound to the relay (`BindsTo=`, `PartOf=`): it stops when the relay stops or
+  fails, and the socket goes with the relay's runtime directory, which only root can create again.
+- **The host's token never appears on a command line or in the journal.** The `{token, account}`
+  reply goes to `/run/panda-relay-enroll/relay-token.json` (0600 in a 0700 directory), systemd
+  passes it to `pandacode-sign-in` as a credential (`LoadCredential`), `serve --sign-in
+  --relay-token-file` checks that the relay lists the token's device under this host's own key
+  before saving it, and the file is deleted when the sign-in ends.
+- **No open ports.** The TCP listener binds `127.0.0.1:8790` (for a hand-made `ssh -L`; approval
+  there needs a code), and
+  nothing is opened in the firewall. `IPAddressAllow=localhost` with `IPAddressDeny=any` also keeps
+  the service itself off other addresses. The relay makes no outbound connections, because no
+  push keys are configured. Without `publicHost`, devices come in over SSH, so ssh keys (and the
+  `panda-connect` group) guard the relay.
+- **`publicHost`.** Caddy terminates TLS on 443 with a Let's Encrypt certificate (port 80 opens
+  for ACME) and proxies to the proxy socket. The relay accepts only `localhost`, `127.0.0.1`,
+  `[::1]` and the `publicHost` name as Host header (a DNS-rebinding guard). The approval page is
+  then reachable from the internet: it is useless without a code (the connect secret is ignored
+  there), but the relay's name, its Relay ID and its rate limits are public. The approval form's
+  POST is checked against `Origin` and `Sec-Fetch-Site` (not `Referer`). Caddy sends
+  `Referrer-Policy: same-origin` like the relay itself, so no relay URL leaks to other sites while
+  the relay's own POSTs still carry their full `Origin`.
+- **Sandbox.** `panda-relay.service` runs with `ProtectSystem=strict`, `ProtectHome`,
+  `PrivateUsers=identity` (its own user namespace; `identity` keeps the `panda-connect`,
+  `panda-relay-proxy` and `panda-relay-host` supplementary groups mapped so it can hand the sockets
+  to them),
+  `PrivateDevices`, `PrivateTmp`, no capabilities, `NoNewPrivileges`, `RestrictNamespaces`,
+  `SystemCallFilter=@system-service ~@privileged` and `UMask=0077`. `MemoryDenyWriteExecute` is
+  left off because Node's JIT needs it.
+- **Release dependency.** The relay bundle is vendored in PandaOS
+  (`components/pandacode-host/pandaos-relay.mjs`, from PandaCode's `relay/`, pinned by sha256 in
+  `relay.nix`; `tests/panda-relay/drift.test.mjs` checks the file against the pin and, with
+  `PANDACODE_CHECKOUT`, the flags and paths against a PandaCode checkout; CI checks out the
+  PandaCode commit pinned in `tests/panda-relay/pandacode-rev`, builds its bundle and requires it
+  byte for byte). The PandaCode side is
+  unreleased: today the own relay needs a custom PandaCode build, since no published PandaCode
+  release has own-relay support yet. With `relay = "self"`, `pandacode-host`
+  and `panda-relay-host-enroll` run the configured binary's `pandacode serve --help` at start and
+  refuse to start unless it lists `--device-json` and `--relay-token-file` ("this PandaCode build
+  lacks own-relay support ... use a build whose serve supports --device-json and
+  --relay-token-file"). The help does not show whether a build honours `PANDACODE_RELAY_SOCKET`;
+  one that does not reaches the relay over TCP and, by PandaCode's own rule, then applies no offer.
+- **Turning it on from the desktop.** *PandaCode Connect* > *Turn on own relay* (offered only when
+  `panda-connect own-relay check` finds own-relay support; otherwise *Own relay: needs a newer
+  PandaCode* explains, with no sudo) runs
+  `sudo panda-connect own-relay on` (a sudo password in a terminal): it writes
+  `services.pandacode-host.relay = "self"` into `/etc/pandaos/extra.nix` (0644, wrapping and keeping
+  any module already there, a copy in `extra.nix.before-own-relay`), checks the file parses, and runs
+  `nixos-rebuild switch --flake /etc/pandaos#pandaos`. The only other thing it adds is the login
+  user who ran it (`SUDO_USER`, or `--user LOGIN`, which PandaCode's *Connect to PandaOS* passes as
+  its SSH login; refused unless a plain login name with uid 1000 or more, never root or a system
+  account) to `connectUsers`: `own-relay on` is root only, and someone who can sudo already has
+  more than `panda-connect` membership gives, so this widens nothing.
+
+The `panda-relay` VM test checks the modes and groups above (the secret file and host socket
+included), the host enrolling and hosting through the host socket with the relay's proofKey recorded and attested,
+no page granting host access (a forged *approve-grant* only signs in), root's `approve --grant control`
+offer applied by the host, `revoke --block` keeping a re-paired device blocked, the host stopping with the relay and
+never contacting an impostor that binds `127.0.0.1:8790` meanwhile (no offer applied, the relay
+cannot start, the host comes back once it does), a pre-socket enrollment redone by `sign-in --self`, the host
+signing in over the admin socket with its token only in a credential (never in the journal) and
+again after a local user flooded `POST /v1/auth/code` into 429, a real
+`ssh -L` to the tunnel socket approving without a code as `panda` with the secret read over SSH,
+the same tunnel refusing an unbound `pair` code and approving with a `panda-connect approve` code
+bound to the request, refusing a wrong secret, the secret being
+ignored on TCP and the proxy socket, the socket and files refused for a user outside
+`panda-connect`, the agent user's refusals, `X-Forwarded-For`/`-Proto` counting on the proxy
+socket but not on TCP, `panda-connect pending`/`deny`/`clear`, and `panda-connect rotate-secret`
+(file replaced with the same mode and group, the old secret refused, the new one codeless,
+devices still signed in).
 
 ## panda-agentd (optional)
 

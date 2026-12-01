@@ -7,7 +7,13 @@
 #    PANDA_FIRSTBOOT_AGENTS (unit environment) answers it unattended; ""
 #    skips it.
 # 3. Offers `panda-connect sign-in` (PandaCode Connect) and/or
-#    `t3-connect sign-in` (T3 Code Connect) when a network is up.
+#    `t3-connect sign-in` (T3 Code Connect) when a network is up. With
+#    services.pandacode-host.relay = "self" there is no PandaCode sign-in to
+#    offer (the host enrolls with this box's own relay at boot): it prints
+#    `panda-connect info` instead, the short screen of what to enter in
+#    PandaCode's "Connect to PandaOS" (addresses, SSH user and port, SSH host
+#    key fingerprint; SSH needs no code; `panda-connect info --all` has the
+#    full guide with HTTPS), and waits for Enter before leaving tty8.
 # Then it writes /var/lib/pandaos/firstboot-done and never runs again.
 # Killed half-way (a reboot), it starts over at the next boot; the password
 # step skips itself once a hash exists.
@@ -30,6 +36,10 @@ let
   cfg = config.pandaos.firstboot;
   vt = "8";
   connect = config.services.pandacode-host.enable;
+  # Own relay: no GitHub / PandaCode Connect code to offer, only what to enter.
+  selfRelay = connect && config.services.pandacode-host.relay == "self";
+  # PandaCode Connect sign-in (GitHub) is offered only with the hosted relay.
+  pandaSignIn = connect && !selfRelay;
   t3connect = config.services.t3code-host.enable;
   agents = config.pandaos.agents;
   doneMarker = "/var/lib/pandaos/firstboot-done";
@@ -55,6 +65,11 @@ in
         "systemd-user-sessions.service"
         "getty.target"
         "display-manager.service"
+      ]
+      # `panda-connect info` prints an SSH host key fingerprint: once sshd made them.
+      ++ lib.optionals selfRelay [
+        "sshd-keygen.service"
+        "sshd.service"
       ];
       path = [
         pkgs.coreutils
@@ -147,10 +162,18 @@ in
               echo "Sign-in did not finish. Try again later: sudo t3-connect sign-in"
             fi
           }
+          ${lib.optionalString selfRelay ''
+            # Works without a default route too: devices may be on the LAN.
+            echo "PandaCode: this box is its own relay. Nothing to sign in; the host enrolls itself."
+            "$panda_connect" info 2>&1 ||
+              echo "PandaCode: run 'panda-connect info' to see what to enter in Connect to PandaOS."
+            echo "Show this again: panda-connect info (desktop: menu > PandaCode Connect > Own relay: connect a device > Connect a device)."
+          ''}
+          ${lib.optionalString (pandaSignIn || t3connect) ''
           if online; then
             # Not read -p: its prompt goes to stderr, which is the journal here.
             ${
-              if connect && t3connect then
+              if pandaSignIn && t3connect then
                 ''
                   printf 'Connect this box now? [p] PandaCode, [t] T3 Code, [b] both, [N] skip '
                   read -r answer || answer=
@@ -161,7 +184,7 @@ in
                     *) echo "Later:"; panda_hint; t3_hint ;;
                   esac
                 ''
-              else if connect then
+              else if pandaSignIn then
                 ''
                   printf 'Connect this box to PandaCode now? [y/N] '
                   read -r answer || answer=
@@ -182,14 +205,23 @@ in
             }
           else
             echo "No network yet. To connect this box later:"
-            ${lib.optionalString connect "panda_hint"}
+            ${lib.optionalString pandaSignIn "panda_hint"}
             ${lib.optionalString t3connect "t3_hint"}
           fi
+          ''}
         ''}
         mkdir -p ${dirOf doneMarker}
         touch ${doneMarker}
-        echo "Done. Log in on the main console."
-        sleep 2
+        ${if selfRelay then ''
+          # The connect details (host key fingerprints included) above go away
+          # with this console: let them be read or copied first.
+          echo
+          printf 'Done. Press Enter to continue to the main console (this screen is cleared; panda-connect info shows it again). '
+          read -r _ || true
+        '' else ''
+          echo "Done. Log in on the main console."
+          sleep 2
+        ''}
         chvt 1
       '';
     };
