@@ -7,10 +7,15 @@ Creates N VMs, lets them idle, then stops and resumes each. After both steps, 20
 60 s idle: the drop of MemAvailable since the start, each VM cgroup's anonymous and file
 memory, and each pager's own memory (uffdRestore). A spare (warmSpares) has a cgroup too:
 it is part of what the N VMs cost.
+
+Last, what cold-page advice would give: each VM cgroup is asked to swap out all but
+KEEP_MIB (memory.reclaim; the job adds zram if the kernel has it), and the first exec
+after that is timed.
 """
 import glob
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -18,6 +23,7 @@ import boatbench
 import drivers
 
 IDLE_S = (20, 60)  # sampled after so long without a request
+KEEP_MIB = 50  # what a VM of main holds after a create
 CGROUPS = "/sys/fs/cgroup/boat-bench/vm-*/memory.stat"
 
 
@@ -69,6 +75,26 @@ def sample(start, vms):
     return out
 
 
+def first_execs(d, vms):
+    out = []
+    for v in vms:
+        t0 = time.monotonic()
+        d.run_true(v)
+        out.append(round((time.monotonic() - t0) * 1000, 1))
+    return out
+
+
+def reclaim(d, vms):
+    before = first_execs(d, vms)
+    for path in glob.glob(CGROUPS):
+        extra = int(cgroups().get(path.split("/")[-2], {}).get("anon", 0)) - KEEP_MIB
+        if extra > 0:  # EAGAIN when it falls short: the sample shows it
+            subprocess.run(["sudo", "tee", path.replace("memory.stat", "memory.reclaim")], input=f"{extra}M swappiness=max",
+                           text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with open("/proc/swaps") as f:
+        return {"swaps": f.read(), "first_exec_ms_before": before}
+
+
 def main(n, out):
     d = drivers.DRIVERS["pandaos"]()
     time.sleep(IDLE_S[0])
@@ -85,12 +111,15 @@ def main(n, out):
             d.resume(v)
             boatbench.wait_exec_ready(d, v, t0)
         res["resumed"] = sample(start, vms)
+        advice = reclaim(d, vms)
+        res["reclaimed"] = sample(start, vms)
+        res["advice"] = {**advice, "first_exec_ms_after": first_execs(d, vms)}
     finally:
         for v in vms:
             d.delete(v)
     with open(out, "w") as f:
         json.dump(res, f, indent=1)
-    print(json.dumps({k: {t: s["host_mib_per_vm"] for t, s in v.items()} for k, v in res.items()}))
+    print(json.dumps({k: {t: s["host_mib_per_vm"] for t, s in v.items()} for k, v in res.items() if k != "advice"}))
 
 
 if __name__ == "__main__":
