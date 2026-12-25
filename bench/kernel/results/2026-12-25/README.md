@@ -6,8 +6,8 @@ are next to each `report.md`.
 
 ## Cold create to the end of the first tenant exec
 
-Target 1.5x: **missed**, by a hair: the last guest (2eb31f6) gives 1.49x and 1.51x paired, 1.49x by
-medians on both runners, and both intervals start below 1.5.
+Target 1.5x: **missed**. The last guest (2eb31f6, the same in fea659f) gives 1.42x, 1.45x, 1.49x and
+1.51x on four runners with different CPUs.
 
 | run | commit | runner CPU | n | base s, median [range] | head s, median [range] | paired ratio [95% CI] |
 |---|---|---|---|---|---|---|
@@ -19,11 +19,13 @@ medians on both runners, and both intervals start below 1.5.
 | 51786116230 | 640e77b (guest of aab7d1f) | Xeon 8573C | 20 | 1.924 [1.824-4.256] | 1.395 [1.295-2.081] | 1.41 [1.36-1.57] |
 | 51811236847 | 2eb31f6 | EPYC 7763 | 20 | 2.034 [1.957-2.115] | 1.367 [1.325-1.411] | 1.51 [1.47-1.52] |
 | 51811236847 | 2eb31f6 | Xeon 6975P-C | 20 | 1.555 [1.505-2.283] | 1.044 [1.008-1.078] | 1.49 [1.48-1.55] |
+| 51815146106 | fea659f | Xeon 8573C | 20 | 1.654 [1.537-2.340] | 1.113 [1.072-1.214] | 1.45 [1.41-1.98] |
+| 51815146106 | fea659f | EPYC 9V45 | 20 | 1.397 [1.281-2.144] | 0.990 [0.924-1.201] | 1.42 [1.33-2.09] |
 
 `boot-aa` is main against main (n=12): 1.522 and 1.477 s, before `boot.py` waited for an idle host.
 Earlier A/B runs without that wait are not used: both sides had rounds 3 to 4 times slower.
 
-What is left is mostly the Python agent's start, and `set_identity`: 52 and 107 ms against 27 and 40
+What is left is mostly the Python agent's start, and `set_identity`: 48 to 107 ms against 25 to 40
 on main. 2eb31f6 makes no `systemctl` call when `/run/boat/booted` is missing once the new host keys
 are written, but that is rarely so: in most samples the guest finishes booting at about the moment the
 agent answers. sshd is then just starting and has to be restarted.
