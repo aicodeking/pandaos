@@ -16,6 +16,7 @@ import random
 import re
 import statistics
 import sys
+import threading
 import time
 
 from boatd import from_env, summary
@@ -125,6 +126,23 @@ def gaps(dmesg):
     return sorted(out, reverse=True)
 
 
+GROW_SAMPLER = r"""cd /tmp; head -1 /proc/diskstats >/dev/null; grep " vda " /proc/diskstats
+for _ in $(seq 20000); do p=$(pidof resize2fs) && break; done
+while [ -d "/proc/$p" ]; do sed -E 's/^\[<0>\] //; s/\+0x.*//' /proc/$p/stack 2>/dev/null | head -8 | tr '\n' ' '; echo; done | sort | uniq -c | sort -rn | head -25
+grep " vda " /proc/diskstats; dmesg | grep 'EXT4-fs (vda): resiz' | tail -2"""
+
+
+def grow_stacks(bd, vm, gib):
+    """Kernel stacks of an online grow in a guest that has finished booting: what the resize itself costs."""
+    got = []
+    t = threading.Thread(target=lambda: got.append(bd.exec(vm, ["sh", "-c", GROW_SAMPLER], user="root")))
+    t.start()
+    time.sleep(0.5)
+    bd.call("POST", "/v1/vms/%s/resize" % vm, {"disk_gib": gib})
+    t.join()
+    return got[0] if got else "sampler failed"
+
+
 def timeline(bd, image, out):
     d = os.path.join(out, "timeline-" + image)
     os.makedirs(d, exist_ok=True)
@@ -135,6 +153,8 @@ def timeline(bd, image, out):
         raw[name] = bd.exec(vm, ["sh", "-c", cmd], user="root")
         with open(os.path.join(d, name), "w") as f:
             f.write(raw[name])
+    with open(os.path.join(d, "grow-stacks.txt"), "w") as f:
+        f.write(grow_stacks(bd, vm, 111))
     bd.delete(vm)
     calls = initcalls(raw["dmesg.txt"])
     with open(os.path.join(d, "initcalls.txt"), "w") as f:
