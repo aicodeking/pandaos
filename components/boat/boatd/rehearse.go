@@ -49,6 +49,8 @@ true`
 // running where nothing else would start it.
 const spareRehearsal = rehearseReads + policyRehearsal
 
+const spareExecs = 30
+
 // rehearseSpare maps the pages of a create's next guest steps. Best effort.
 func (m *Manager) rehearseSpare(ctx context.Context, v VM) {
 	script := spareRehearsal
@@ -57,6 +59,13 @@ func (m *Manager) rehearseSpare(ctx context.Context, v VM) {
 	}
 	if err := agentRun(ctx, filepath.Join(m.root(v.ID), vsockUDS), []string{"sh", "-c", script}, 30); err != nil {
 		log.Printf("%s: rehearse: %v", v.ID, err)
+	}
+	// Each exec takes free guest pages that nothing touched yet, some 100 faults, until they
+	// come round again.
+	for range spareExecs {
+		if agentRun(ctx, filepath.Join(m.root(v.ID), vsockUDS), []string{"true"}, 5) != nil {
+			return
+		}
 	}
 }
 

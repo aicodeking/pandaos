@@ -375,7 +375,7 @@ func (p *pager) serve(vmmFD int, ws []pageRange) error {
 	for range pagerWorkers {
 		go func() {
 			for addr := range queue {
-				p.fault(addr)
+				p.fault(addr, true)
 			}
 		}()
 	}
@@ -388,6 +388,11 @@ func (p *pager) serve(vmmFD int, ws []pageRange) error {
 		faults, err := p.drain()
 		if err != nil {
 			return err
+		}
+		// Waking a worker costs more than most faults. But only a worker may wait for a
+		// remove event to be read: this loop reads them.
+		if len(faults) == 1 && len(queue) == 0 && p.fault(faults[0], false) {
+			continue
 		}
 		for _, addr := range faults {
 			queue <- addr
@@ -411,7 +416,7 @@ func (p *pager) populate(ws []pageRange) {
 		go func() {
 			defer copiers.Done()
 			for c := range chunks {
-				if _, e := p.fill(c.r, c.at, c.length, true); e != 0 && !harmless(e) {
+				if _, e := p.fill(c.r, c.at, c.length, true, true); e != 0 && !harmless(e) {
 					p.die(fmt.Errorf("working set: %w", e))
 				}
 			}
@@ -485,23 +490,29 @@ func (p *pager) isRemoved(off uint64) bool {
 	return p.removed[i/64]&(1<<(i%64)) != 0
 }
 
-func (p *pager) fault(addr uint64) {
+// fault serves one fault. false: it has to wait for an unread remove event, and wait is false.
+func (p *pager) fault(addr uint64, wait bool) bool {
+	e := p.serveFault(addr, wait)
+	if e == syscall.EAGAIN {
+		return false
+	}
 	p.served.Add(1)
-	if e := p.serveFault(addr); e != 0 && !harmless(e) {
+	if e != 0 && !harmless(e) {
 		p.die(fmt.Errorf("fault at %#x: %w", addr, e))
 	}
+	return true
 }
 
-func (p *pager) serveFault(addr uint64) syscall.Errno {
+func (p *pager) serveFault(addr uint64, wait bool) syscall.Errno {
 	for _, r := range p.regions {
 		if addr < r.Base || addr-r.Base >= r.Size {
 			continue
 		}
 		// Forward from the fault to the end of its cluster, or to the first page that is there.
 		at := (addr - r.Base) / p.page * p.page
-		n, e := p.fill(r, at, min(at/p.cluster*p.cluster+p.cluster, r.Size)-at, false)
+		n, e := p.fill(r, at, min(at/p.cluster*p.cluster+p.cluster, r.Size)-at, false, wait)
 		switch {
-		case n > 0 && e == syscall.EEXIST:
+		case n > 0 && (e == syscall.EEXIST || e == syscall.EAGAIN):
 			return 0
 		case e == syscall.EEXIST: // a copy was faster: its wake may have been too early
 			_, e = p.ioctl(uffdioWake, r.Base+at, p.page)
@@ -513,8 +524,9 @@ func (p *pager) serveFault(addr uint64) syscall.Errno {
 
 // fill gives length bytes at offset at of r their content: the file's, or zeros once the
 // guest gave them back. It passes over pages that are there already, or stops at the first.
+// While a remove event is unread nothing can be filled: it waits, or returns EAGAIN.
 // n: how far it came.
-func (p *pager) fill(r guestRegion, at, length uint64, pass bool) (n uint64, e syscall.Errno) {
+func (p *pager) fill(r guestRegion, at, length uint64, pass, wait bool) (n uint64, e syscall.Errno) {
 	for n < length {
 		src := p.mem.run(r.Offset+at+n, length-n)
 		// Reads the pages from the disk before mu is taken. An error shows again in the copy.
@@ -523,6 +535,8 @@ func (p *pager) fill(r guestRegion, at, length uint64, pass bool) (n uint64, e s
 			got, e := p.tryFill(r, at+n, src[done:])
 			done, n = done+got, n+got
 			switch {
+			case e == syscall.EAGAIN && got == 0 && !wait:
+				return n, e
 			case e == syscall.EAGAIN && got == 0:
 				time.Sleep(pagerRetry) // a remove is unread: serve reads it, and what to fill with is decided anew
 			case e == syscall.EEXIST && pass:
