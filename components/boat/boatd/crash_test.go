@@ -118,6 +118,7 @@ func TestCrashAtEveryStage(t *testing.T) {
 	for _, op := range crashOps() {
 		var names []string
 		m, h := newTestManager(t, func(c *Config) { c.UffdRestore = true })
+		m.cloneEarly = true
 		id := op.prepare(t, m)
 		if err := atStages(func(ctx context.Context) error { return op.run(ctx, m, id) },
 			func(_ int, name string) { names = append(names, name) }); err != nil {
@@ -143,6 +144,7 @@ func TestCrashAtEveryStage(t *testing.T) {
 
 func crashAt(t *testing.T, op crashOp, at int, vmmsDie bool) {
 	m, h := newTestManager(t, func(c *Config) { c.UffdRestore = true })
+	m.cloneEarly = true
 	id := op.prepare(t, m)
 	m.flushUsage()
 	crashed, finished := make(chan struct{}), make(chan error, 1)
@@ -160,6 +162,11 @@ func crashAt(t *testing.T, op crashOp, at int, vmmsDie bool) {
 		t.Fatalf("ended before stage %d: %v", at, err)
 	}
 	m.closeWatches()
+	m.mu.Lock()
+	for _, clone := range m.memClones { // it would have died with boatd, not written on
+		<-clone
+	}
+	m.mu.Unlock()
 	if vmmsDie {
 		killAll(h)
 	}
@@ -167,6 +174,7 @@ func crashAt(t *testing.T, op crashOp, at int, vmmsDie bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	m2.cloneEarly = true
 	t.Cleanup(m2.closeWatches)
 	m2.memAvail = m.memAvail
 	noLeaks(t, m2, h)

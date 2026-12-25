@@ -33,7 +33,7 @@ func mergeRandom(t *testing.T, m *Manager, v VM, rnd *rand.Rand) string {
 		}
 	}
 	f.Close()
-	if err := m.mergeDiff(v, diff, stage, false); err != nil {
+	if err := m.mergeDiff(v, diff, stage, false, false); err != nil {
 		t.Fatal(err)
 	}
 	os.Remove(diff)
@@ -188,5 +188,59 @@ func TestResumeAndForkUseTheHotLayers(t *testing.T) {
 	}
 	if len(m.hot.files) != 0 {
 		t.Fatal("layers kept without uffdRestore")
+	}
+}
+
+// The merge uses the clone made during the dump, does without one that failed, and a
+// failed dump leaves nothing of it behind.
+func TestMergeUsesTheEarlyClone(t *testing.T) {
+	m, h, v := pagedVM(t)
+	m.cloneEarly = true
+	stage := filepath.Join(m.vmDir(v.ID), memStage)
+	h.dumpPad = make([]byte, hotUnit-len("mem"))
+	v = resumed(t, m, v.ID)
+	b, err := os.ReadFile(filepath.Join(m.root(v.ID), memFile))
+	if err != nil || len(b) != v.MemMiB<<20 || !bytes.HasPrefix(b, []byte("mem")) {
+		t.Fatalf("merged %d bytes: %v", len(b), err)
+	}
+	if len(m.memClones) != 0 || exists(stage) {
+		t.Fatal("the clone was not used up")
+	}
+
+	rnd := rand.New(rand.NewSource(4))
+	base := filepath.Join(m.root(v.ID), memFile)
+	m.cloneAhead(v)
+	if !m.clonedAhead(v.ID) || m.clonedAhead(v.ID) {
+		t.Fatal("one clone, once")
+	}
+	if a, _ := os.ReadFile(stage); !bytes.Equal(a, b) {
+		t.Fatal("the clone differs from its base")
+	}
+	os.Remove(stage)
+	if got, err := os.ReadFile(mergeRandom(t, m, v, rnd)); err != nil || bytes.Equal(got, b) {
+		t.Fatalf("nothing merged over a clone that nobody took: %v", err)
+	}
+	if err := os.Remove(base); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(base, 0o700); err != nil { // not a file: the clone fails
+		t.Fatal(err)
+	}
+	m.cloneAhead(v)
+	if m.clonedAhead(v.ID) {
+		t.Fatal("a failed clone counts as one")
+	}
+	os.Remove(base)
+	if err := os.WriteFile(base, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	h.failSnap = 1
+	h.mu.Unlock()
+	if _, err := m.Stop(context.Background(), v.ID, ""); err == nil {
+		t.Fatal("the dump did not fail")
+	}
+	if len(m.memClones) != 0 || exists(stage) {
+		t.Fatal("a failed dump left its clone")
 	}
 }

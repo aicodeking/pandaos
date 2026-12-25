@@ -840,17 +840,19 @@ func (m *Manager) forkOpts(ctx context.Context, id, name, team string, labels ma
 	if err == nil {
 		err = m.finishDisk(c)
 	}
+	t3 := stage(ctx, "chown", t2)
 	if err != nil {
 		return m.fail(c.ID, err)
 	}
 	if pending {
 		c, err = m.update(c.ID, "", func(x *VM) { x.CopyReady, x.HasSnapshot = true, withMem })
+		stage(ctx, "durable", t3)
 		if err == nil && withMem {
 			m.startSyncSnapshot(c.ID)
 		}
 		return c, err
 	}
-	t3, cid := time.Now(), c.ID
+	cid := c.ID
 	c, err = m.bootNew(ctx, c, withMem, nil)
 	log.Printf("%s: fork of %s alloc=%dms freeze=%dms disk=%dms boot+init=%dms", cid, p.ID, t1.Sub(t0).Milliseconds(),
 		t2.Sub(t1).Milliseconds(), t3.Sub(t2).Milliseconds(), time.Since(t3).Milliseconds())

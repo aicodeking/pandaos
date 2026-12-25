@@ -74,6 +74,7 @@ func (m *Manager) dumpSnapshot(ctx context.Context, v VM, fsync bool) (bool, uin
 	memPath, typ := memNew, "Full"
 	if diff {
 		memPath, typ = snapDiff, "Diff"
+		m.cloneAhead(v)
 	}
 	stopWB := func() {}
 	if !fsync {
@@ -99,6 +100,7 @@ func (m *Manager) dumpSnapshot(ctx context.Context, v VM, fsync bool) (bool, uin
 // failSnapshot drops a partial snapshot. Firecracker may have cleared its dirty
 // bitmap: only a full snapshot is safe next.
 func (m *Manager) failSnapshot(v VM) VM {
+	m.clonedAhead(v.ID) // it writes to memStage
 	root := m.root(v.ID)
 	for _, f := range []string{snapDiff, memNew, snapState} {
 		os.Remove(filepath.Join(root, f))
@@ -114,10 +116,13 @@ func (m *Manager) failSnapshot(v VM) VM {
 func (m *Manager) installSnapshot(v VM, diff, diffSynced bool) (VM, error) {
 	root, stage := m.root(v.ID), filepath.Join(m.vmDir(v.ID), memStage)
 	t0 := time.Now()
-	os.Remove(stage)
+	cloned := m.clonedAhead(v.ID)
+	if !cloned {
+		os.Remove(stage)
+	}
 	var err error
 	if diff {
-		err = m.mergeDiff(v, filepath.Join(root, snapDiff), stage, diffSynced)
+		err = m.mergeDiff(v, filepath.Join(root, snapDiff), stage, diffSynced, cloned)
 	} else {
 		err = os.Rename(filepath.Join(root, memNew), stage) // out of the VMM's reach; a planted link fails below
 	}
@@ -150,10 +155,38 @@ func replaceMem(stage, mem string) error {
 	return os.Rename(stage, mem)
 }
 
+// cloneAhead starts mergeDiff's clone of root/mem while Firecracker still writes the diff:
+// the file is immutable, and after a few merges it has thousands of extents (70-100 ms).
+// Only where a clone is sure to be a reflink: a copy would fight the dump for the disk.
+func (m *Manager) cloneAhead(v VM) {
+	base, stage := filepath.Join(m.root(v.ID), memFile), filepath.Join(m.vmDir(v.ID), memStage)
+	if !m.cloneEarly || !exists(base) {
+		return
+	}
+	os.Remove(stage)
+	done := make(chan error, 1)
+	m.mu.Lock()
+	if m.memClones == nil {
+		m.memClones = map[string]chan error{}
+	}
+	m.memClones[v.ID] = done
+	m.mu.Unlock()
+	go func() { done <- m.cp(base, stage) }()
+}
+
+// clonedAhead waits for cloneAhead's clone and reports whether memStage is one.
+func (m *Manager) clonedAhead(id string) bool {
+	m.mu.Lock()
+	done := m.memClones[id]
+	delete(m.memClones, id)
+	m.mu.Unlock()
+	return done != nil && <-done == nil
+}
+
 // mergeDiff makes dst the VM's full memory: the data extents of the sparse
-// diff on a reflink copy of root/mem. Without a base (first snapshot since a
+// diff on a reflink copy of root/mem (cloned: dst is that copy). Without a base (first snapshot since a
 // cold boot) the holes are all zeros, so the diff already is the full memory.
-func (m *Manager) mergeDiff(v VM, diff, dst string, diffSynced bool) error {
+func (m *Manager) mergeDiff(v VM, diff, dst string, diffSynced, cloned bool) error {
 	base := filepath.Join(m.root(v.ID), memFile)
 	if !exists(base) {
 		saveWS(m.vmDir(v.ID), nil, nil) // of an earlier boot; and what was just dumped is in the page cache
@@ -163,8 +196,10 @@ func (m *Manager) mergeDiff(v VM, diff, dst string, diffSynced bool) error {
 		return truncateJail(dst, int64(v.MemMiB)<<20)
 	}
 	t0 := time.Now()
-	if err := m.cp(base, dst); err != nil {
-		return err
+	if !cloned {
+		if err := m.cp(base, dst); err != nil {
+			return err
+		}
 	}
 	if err := os.Chmod(dst, 0o600); err != nil { // the sealed base's mode came along
 		return err

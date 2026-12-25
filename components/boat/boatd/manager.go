@@ -94,8 +94,10 @@ type Manager struct {
 	prefetchFn  func(*os.File, []pageRange)                      // reads a working set ahead; nil = readAhead. A test hook
 	freezeGate  func(parentID string)                            // runs just before a fork freezes its parent, under the parent lock. A test hook
 
-	hot hotMem // layers of merged memory files (hotmem.go)
-	dio dumpIO // dumps capped while VMs boot (writeback.go)
+	memClones  map[string]chan error // cloneAhead, per VM (under mu)
+	cloneEarly bool                  // cloneAhead runs: a clone is always a reflink here
+	hot        hotMem                // layers of merged memory files (hotmem.go)
+	dio        dumpIO                // dumps capped while VMs boot (writeback.go)
 
 	ctFlushErrs atomic.Int64      // conntrack flushes that failed: stale flows may survive
 	ctState     map[string]uint8  // per-IP conntrack clean/dirty state (under mu)
@@ -162,7 +164,7 @@ func newManager(cfg Config, run runner, p procs) (*Manager, error) {
 		snapSyncs: map[string]*snapSyncCall{},
 		ctState:   map[string]uint8{}, ctDirtyGen: map[string]uint64{},
 		spares:      newSparePool(),
-		imagesReady: make(chan struct{}), watchStop: make(chan struct{})}
+		imagesReady: make(chan struct{}), watchStop: make(chan struct{}), cloneEarly: cfg.Reflink == "always"}
 	m.hostMem, m.hostCPU = cfg.HostMemMiB, cfg.HostCPUs
 	if m.hostMem == 0 {
 		m.hostMem = hostMemMiB()
