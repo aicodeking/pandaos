@@ -9,6 +9,7 @@ takes. It decides which backing boatd uses; it is not a benchmark of PandaOS.
 import base64
 import contextlib
 import ctypes
+import errno
 import fcntl
 import http.client
 import json
@@ -44,8 +45,8 @@ VARIANTS = {
 }
 METRICS = ("load_ms", "agent_ms", "steps_ms", "again_ms", "ready_ms", "dump_ms", "dump_mib", "rss_mib", "huge_mib", "pf_taken", "pages_2m")
 
-UFFDIO_COPY, UFFDIO_WAKE = 0xC028AA03, 0x8010AA02
-EVENT_PAGEFAULT = 0x12
+UFFDIO_COPY, UFFDIO_ZEROPAGE, UFFDIO_WAKE = 0xC028AA03, 0xC020AA04, 0x8010AA02
+EVENT_PAGEFAULT, EVENT_REMOVE = 0x12, 0x15
 
 
 # ---- userfaultfd handler (a process of its own, as boatd would run one) ----
@@ -63,38 +64,67 @@ def spans(ranges, page, limit):
 
 
 class Handler:
+    """Serves one VM's faults. While a remove event (balloon) is unread every copy fails with
+    EAGAIN, so a refused copy first reads the queue: faults wait in self.queue."""
+
     def __init__(self, fd, regions, src, page):
         self.fd, self.regions, self.src, self.page = fd, regions, src, page
+        self.queue, self.removed = [], []
 
-    def copy(self, dst, off, length):
-        """UFFDIO_COPY; returns 0 or the errno."""
-        arg = bytearray(struct.pack("QQQQq", dst, self.src + off, length, 0, 0))
+    def drain(self):
+        with contextlib.suppress(BlockingIOError):
+            while m := os.read(self.fd, 32 * 64):
+                for i in range(0, len(m), 32):
+                    a, b = struct.unpack_from("QQ", m, i + 8)
+                    if m[i] == EVENT_PAGEFAULT:
+                        self.queue.append(b)  # flags, address
+                    elif m[i] == EVENT_REMOVE:
+                        self.removed.append((a, b))  # start, end
+
+    def ioctl(self, op, fields):
+        """0 or the errno."""
         while True:
             try:
-                fcntl.ioctl(self.fd, UFFDIO_COPY, arg)
+                fcntl.ioctl(self.fd, op, bytearray(struct.pack("Q" * len(fields), *fields)))
                 return 0
-            except BlockingIOError:  # the address space is changing: go on after what was copied
-                done = max(struct.unpack_from("q", arg, 32)[0], 0)
-                dst, off, length = dst + done, off + done, length - done
-                arg = bytearray(struct.pack("QQQQq", dst, self.src + off, length, 0, 0))
+            except BlockingIOError:
+                self.drain()
             except OSError as e:
                 return e.errno
 
+    def fill(self, base, start, off, length):
+        dst = base + off
+        if any(lo < dst + length and dst < hi for lo, hi in self.removed):
+            if length > self.page:
+                return errno.EEXIST  # one page at a time
+            return self.ioctl(UFFDIO_ZEROPAGE, (dst, length, 0, 0))
+        return self.ioctl(UFFDIO_COPY, (dst, self.src + start + off, length, 0, 0))
+
     def populate(self, ranges):
+        chunk = max(self.page, 1 << 20)
         for base, size, start in self.regions:
             inside = [(max(o, start) - start, min(o + n, start + size) - max(o, start)) for o, n in ranges
                       if o < start + size and o + n > start]
             for off, n in spans(inside, self.page, size):
-                self.copy(base + off, start + off, n)
+                for o in range(off, off + n, chunk):
+                    self.fill(base, start, o, min(chunk, off + n - o))
 
     def fault(self, addr):
         base, size, start = next(r for r in self.regions if r[0] <= addr < r[0] + r[1])
         for unit in (max(self.page, 64 << 10), self.page):
             off = (addr - base) // unit * unit
-            if self.copy(base + off, start + off, min(unit, size - off)) == 0:
+            if self.fill(base, start, off, min(unit, size - off)) == 0:
                 return
-        with contextlib.suppress(OSError):  # there already
-            fcntl.ioctl(self.fd, UFFDIO_WAKE, struct.pack("QQ", base + off, self.page))
+        self.ioctl(UFFDIO_WAKE, (base + off, self.page))  # there already
+
+    def serve(self):
+        poll = select.poll()
+        poll.register(self.fd, select.POLLIN)
+        while True:
+            self.drain()
+            while self.queue:
+                self.fault(self.queue.pop(0))
+            poll.poll()
 
 
 def serve_uffd(sock, mem, ws):
@@ -114,27 +144,19 @@ def serve_uffd(sock, mem, ws):
     h = Handler(fds[0], [(m["base_host_virt_addr"], m["size"], m["offset"]) for m in maps], src,
                 unit if unit >= 4096 else unit * 1024)
     h.populate(ranges)
-    poll = select.poll()
-    poll.register(h.fd, select.POLLIN)
-    while True:
-        poll.poll()
-        with contextlib.suppress(BlockingIOError):
-            m = os.read(h.fd, 32 * 64)
-            for i in range(0, len(m), 32):
-                if m[i] == EVENT_PAGEFAULT:
-                    h.fault(struct.unpack_from("Q", m, i + 16)[0])
+    h.serve()
 
 
 # ---- one restore ----
 
 class UnixHTTP(http.client.HTTPConnection):
     def __init__(self, path):
-        super().__init__("localhost", timeout=60)
+        super().__init__("localhost", timeout=15)
         self.path = path
 
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX)
-        self.sock.settimeout(60)
+        self.sock.settimeout(15)
         self.sock.connect(self.path)
 
 
@@ -148,7 +170,7 @@ def fc(d, method, path, body):
         raise RuntimeError(f"{method} {path}: {r.status} {text}")
 
 
-def agent(d, req, deadline=30):
+def agent(d, req, deadline=10):
     """One agent op on a fresh vsock connection; returns the final reply line."""
     end = time.monotonic() + deadline
     while True:
@@ -310,6 +332,8 @@ def main(tpl, firecracker, out, repeats="10"):
         with tempfile.TemporaryDirectory(dir=os.path.dirname(tpl), prefix="membench-") as tmp:
             for i in range(int(repeats)):
                 for v in names[i % len(names):] + names[:i % len(names)]:  # no backing always follows the same one
+                    if sum(r["variant"] == v and "error" in r for r in rows) > 1:
+                        continue  # it does not work here
                     try:
                         rows.append({"variant": v, "round": i, **restore(tpl, firecracker, v, tmp)})
                     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, http.client.HTTPException) as e:
