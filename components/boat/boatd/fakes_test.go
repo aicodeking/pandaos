@@ -679,7 +679,7 @@ func (h *fakeHost) fcOf(t *testing.T, m *Manager, id string) *fakeFC {
 
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for i := 0; i < 200; i++ {
+	for i := 0; i < 2000; i++ { // 20 s: shared runners stall for seconds
 		if ok() {
 			return
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -29,6 +30,9 @@ import (
 const (
 	spareDelay   = 2 * time.Second  // after a create, before its replacement is built
 	spareMaxIdle = 10 * time.Minute // a team that stopped creating pays no RAM
+
+	spareCPUWeight = "1"   // of a spare's cgroup: building one takes CPU nobody else wants
+	vmCPUWeight    = "100" // the kernel's default, which every other VM has
 )
 
 type spareKey struct{ team, image, size string }
@@ -256,6 +260,11 @@ func (m *Manager) spareFits(ctx context.Context, s spare, p createPlan) error {
 	m.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	if m.cfg.cgroupLimits { // full CPU share again, or it is not used
+		if err := os.WriteFile(filepath.Join(cgroupRoot, m.cfg.CgroupParent, s.id, "cpu.weight"), []byte(vmCPUWeight), 0); err != nil {
+			return err
+		}
 	}
 	return waitAgent(ctx, filepath.Join(m.root(s.id), vsockUDS), time.Second)
 }

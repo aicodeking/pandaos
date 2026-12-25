@@ -356,6 +356,9 @@ func jailerArgs(c Config, v VM, uid, gid int, vmDir string) []string {
 			"--cgroup", fmt.Sprintf("memory.max=%d", hard),
 			"--cgroup", fmt.Sprintf("cpu.max=%d 100000", (v.VCPU+1)*100000), // vCPUs + 1 for the VMM threads
 			"--cgroup", "pids.max=256")
+		if v.Spare {
+			args = append(args, "--cgroup", "cpu.weight="+spareCPUWeight)
+		}
 	}
 	args = append(args, c.JailerArgs...)
 	return append(args, "--", "--api-sock", "/"+apiSock)

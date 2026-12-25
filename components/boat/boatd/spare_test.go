@@ -4,6 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -174,5 +177,36 @@ func TestSparesNeedTheWarmPool(t *testing.T) {
 	c.WarmSpares = 1
 	if err := c.validate(); err == nil {
 		t.Fatal("warmSpares without warmPool accepted")
+	}
+}
+
+func TestSpareRunsAtLowCPUWeightUntilTaken(t *testing.T) {
+	old := cgroupRoot
+	cgroupRoot = t.TempDir()
+	t.Cleanup(func() { cgroupRoot = old })
+	m, _, s := spareManager(t, nil)
+	m.cfg.cgroupLimits = true
+	weight := "cpu.weight=" + spareCPUWeight
+	if !slices.Contains(jailerArgs(m.cfg, s, 1, 1, "/x"), weight) {
+		t.Fatal("a spare starts with a full CPU share")
+	}
+	dir := filepath.Join(cgroupRoot, m.cfg.CgroupParent, s.ID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "cpu.weight")
+	if err := os.WriteFile(file, []byte(spareCPUWeight), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := mustCreate(t, m, CreateReq{Team: "t"})
+	if b, _ := os.ReadFile(file); v.ID != s.ID || string(b) != vmCPUWeight {
+		t.Fatalf("got %s with cpu.weight %s, want the spare %s with %s", v.ID, b, s.ID, vmCPUWeight)
+	}
+	if slices.Contains(jailerArgs(m.cfg, v, 1, 1, "/x"), weight) {
+		t.Fatal("a taken spare starts with a spare's CPU share")
+	}
+	s2 := addSpare(t, m, "t") // its cgroup does not take the weight back: not used
+	if v := mustCreate(t, m, CreateReq{Team: "t"}); v.ID == s2.ID {
+		t.Fatal("a spare stuck at a low CPU share was handed out")
 	}
 }
