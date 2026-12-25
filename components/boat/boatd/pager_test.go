@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -18,7 +22,7 @@ func resumed(t *testing.T, m *Manager, id string) VM {
 	if _, err := m.Stop(context.Background(), id, ""); err != nil {
 		t.Fatal(err)
 	}
-	saveWS(m.vmDir(id), []pageRange{{0, 4096}})
+	saveWS(m.vmDir(id), []pageRange{{0, 4096}}, nil)
 	v, err := m.Start(context.Background(), id, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -102,5 +106,23 @@ func TestUffdRestoreConfig(t *testing.T) {
 	c.UntrustedTenants = true
 	if c.validate() == nil {
 		t.Fatal("uffdRestore accepted with untrustedTenants")
+	}
+}
+
+func TestPagerFaultsJoinTheWorkingSet(t *testing.T) {
+	m, _, v := pagedVM(t)
+	var b []byte
+	for _, off := range []uint64{8 << 20, 5 << 20} {
+		b = binary.NativeEndian.AppendUint64(b, off)
+	}
+	if err := os.WriteFile(filepath.Join(m.vmDir(v.ID), pagerLog), append(b, 1, 2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Stop(context.Background(), v.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := []pageRange{{0, wsPage}, {8 << 20, wsPage}, {5 << 20, wsPage}}
+	if got := readWS(m.vmDir(v.ID)).Need; !reflect.DeepEqual(got, want) {
+		t.Fatalf("working set %v, want %v", got, want)
 	}
 }

@@ -283,7 +283,7 @@ jobs:
           go-version-file: components/boat/boatd/go.mod
           cache: false
       - name: Linux-only boatd tests (the nix sandbox may lack userfaultfd)
-        run: cd components/boat/boatd && go test -v -run 'Pager|Resident|SetPages' .
+        run: cd components/boat/boatd && go test -race -count=5 -v -run 'Pager|Resident|SetPages' .
       - name: Base and head in turn (workload b)
         if: inputs.sides == 'ab'
         env:

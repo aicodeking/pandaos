@@ -35,7 +35,7 @@ func crashOps() []crashOp {
 		if _, err := m.Stop(context.Background(), v.ID, ""); err != nil {
 			t.Fatal(err)
 		}
-		saveWS(m.vmDir(v.ID), []pageRange{{0, 4096}}) // so that restores get a pager
+		saveWS(m.vmDir(v.ID), []pageRange{{0, 4096}}, nil) // so that restores get a pager
 		return v.ID
 	}
 	withData := func(t *testing.T, m *Manager) string {

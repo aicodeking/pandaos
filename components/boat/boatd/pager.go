@@ -1,11 +1,14 @@
 package main
 
 import (
+	"encoding/binary"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -27,13 +30,16 @@ const (
 	pagerArg  = "-pager"    // re-executes boatd as a pager
 	pagerSock = "uffd.sock" // in the jail root: Firecracker connects to it
 	pagerPID  = "pager.pid" // in the VM's dir, outside the jail
+	pagerLog  = "pager.log" // beside it: the offset of every page that faulted, 8 bytes each
+	pagerLogs = 64 << 10    // entries at most
 	pagerWait = 2 * time.Second
 )
 
 // startPager starts the pager of v's VMM and reports whether the restore can use it.
 func (m *Manager) startPager(v VM, root string, uid, gid, vmm int) bool {
 	ws := loadWS(m.vmDir(v.ID))
-	if !m.cfg.UffdRestore || len(ws) == 0 { // nothing recorded: the file mapping's faults are cheaper
+	record := len(ws) == 0 && v.Team == warmTeam       // recordWarmWS: every page faults on its own
+	if !m.cfg.UffdRestore || len(ws) == 0 && !record { // the file mapping's faults are cheaper
 		return false
 	}
 	pid, err := m.procs.StartPager(v, root, ws, uid, gid, vmm)
@@ -59,6 +65,22 @@ func (m *Manager) pagerOf(id string) int {
 	}
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
 	return max(pid, 0)
+}
+
+// pagerFaults lists the pages that the current run of a VM faulted in, in order. The
+// pager wrote it with the VM's uid: a hint like any working set.
+func (m *Manager) pagerFaults(id string) []pageRange {
+	f, err := os.OpenFile(filepath.Join(m.vmDir(id), pagerLog), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(io.LimitReader(f, 8*pagerLogs))
+	out := make([]pageRange, 0, len(b)/8)
+	for ; len(b) >= 8; b = b[8:] {
+		out = append(out, pageRange{int64(binary.NativeEndian.Uint64(b)), wsPage})
+	}
+	return out
 }
 
 // watchPager kills the VMM when its pager ends first.

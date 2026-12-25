@@ -23,7 +23,9 @@ import (
 
 const (
 	wsFile     = "mem.ws"
+	wsPage     = 4 << 10   // of an x86-64 guest
 	wsMaxBytes = 192 << 20 // read ahead per restore at most
+	wsMaxDirty = 32 << 20  // of it from the last dump
 	wsMaxFile  = 8 << 20   // bytes of a wsFile that are parsed at most
 	wsMergeGap = 64 << 10  // ranges closer than this are one read
 )
@@ -110,39 +112,81 @@ func fileRanges(path string) []pageRange {
 	return dataRanges(f)
 }
 
+// savedWS is the content of a wsFile. Need: pages read after a restore, first needed
+// first. Dirty: what the last dump wrote; replaced by the next one, so it cannot pile up.
+type savedWS struct {
+	Need  []pageRange `json:"need"`
+	Dirty []pageRange `json:"dirty,omitempty"`
+}
+
 // saveWS replaces dir's working set. No fsync: it is a hint.
-func saveWS(dir string, ranges []pageRange) {
+func saveWS(dir string, need, dirty []pageRange) {
 	path := filepath.Join(dir, wsFile)
-	ranges = mergeRanges(ranges, wsMergeGap, wsMaxBytes)
-	if len(ranges) == 0 {
+	ws := savedWS{firstPages(need, wsMaxBytes), firstPages(dirty, wsMaxDirty)}
+	if len(ws.Need)+len(ws.Dirty) == 0 {
 		os.Remove(path)
 		return
 	}
-	if err := writeJSONNoSync(path, ranges, 0o600); err != nil {
+	if err := writeJSONNoSync(path, ws, 0o600); err != nil {
 		log.Printf("%s: %v", path, err)
 	}
 }
 
-func loadWS(dir string) []pageRange {
+func readWS(dir string) (ws savedWS) {
 	f, err := os.OpenFile(filepath.Join(dir, wsFile), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return nil
+		return ws
 	}
 	defer f.Close()
-	var out []pageRange
-	if json.NewDecoder(io.LimitReader(f, wsMaxFile)).Decode(&out) != nil {
-		return nil
+	if json.NewDecoder(io.LimitReader(f, wsMaxFile)).Decode(&ws) != nil {
+		return savedWS{}
 	}
-	return mergeRanges(out, wsMergeGap, wsMaxBytes)
+	return ws
+}
+
+// loadWS is dir's working set, first needed first, each page once.
+func loadWS(dir string) []pageRange {
+	ws := readWS(dir)
+	return firstPages(slices.Concat(ws.Need, ws.Dirty), wsMaxBytes)
 }
 
 // copyWS carries a working set along with a copy of its memory file.
-func copyWS(src, dst string) { saveWS(dst, loadWS(src)) }
+func copyWS(src, dst string) {
+	ws := readWS(src)
+	saveWS(dst, ws.Need, ws.Dirty)
+}
+
+// firstPages keeps the order of ranges, drops pages seen before and stops at limit bytes.
+func firstPages(ranges []pageRange, limit int64) []pageRange {
+	const page = wsPage
+	seen := map[int64]bool{}
+	var out []pageRange
+	for _, r := range ranges {
+		if r[0] < 0 || r[1] <= 0 || r[0] > (1<<62)-r[1] {
+			continue
+		}
+		for p := r[0] / page; p*page < r[0]+r[1]; p++ {
+			if seen[p] {
+				continue
+			}
+			if int64(len(seen)+1)*page > limit {
+				return out
+			}
+			seen[p] = true
+			if n := len(out); n > 0 && out[n-1][0]+out[n-1][1] == p*page {
+				out[n-1][1] += page
+			} else {
+				out = append(out, pageRange{p * page, page})
+			}
+		}
+	}
+	return out
+}
 
 // prefetchMem starts reading v's working set into the page cache and returns: the
 // restore meanwhile sets up the network and starts the VMM.
 func (m *Manager) prefetchMem(v VM) {
-	ranges := loadWS(m.vmDir(v.ID))
+	ranges := mergeRanges(loadWS(m.vmDir(v.ID)), wsMergeGap, 2*wsMaxBytes)
 	if len(ranges) == 0 {
 		return
 	}

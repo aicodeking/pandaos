@@ -13,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -26,11 +28,13 @@ const (
 	uffdEventRemove    = 0x15
 	uffdMsgLen         = 32
 
-	pagerCluster = 64 << 10 // copied around a fault
-	pagerChunk   = 1 << 20  // of the working set, between two looks at the queue
+	pagerCluster = 64 << 10  // copied around a fault
+	pagerChunk   = 256 << 10 // of the working set per copy: a fault waits for one at most
+	pagerRetry   = 50 * time.Microsecond
 	pagerMaxMsg  = 64 << 10 // Firecracker's description of the guest memory
 
-	pollIn = 1
+	pollIn           = 1
+	madvPopulateRead = 22
 )
 
 // StartPager runs a pager for vmm in the VM's cgroup, as the VM's uid. It inherits the
@@ -61,11 +65,17 @@ func (p realProcs) StartPager(v VM, root string, ws []pageRange, uid, gid, vmm i
 		return 0, err
 	}
 	defer sock.Close()
-	logf, err := os.OpenFile(filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(root))), "firecracker.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	vmDir := filepath.Dir(filepath.Dir(filepath.Dir(root)))
+	logf, err := os.OpenFile(filepath.Join(vmDir, "firecracker.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return 0, err
 	}
 	defer logf.Close()
+	faults, err := os.OpenFile(filepath.Join(vmDir, pagerLog), os.O_WRONLY|os.O_CREATE|os.O_TRUNC|os.O_APPEND, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	defer faults.Close()
 	ranges, err := json.Marshal(ws)
 	if err != nil {
 		return 0, err
@@ -73,7 +83,7 @@ func (p realProcs) StartPager(v VM, root string, ws []pageRange, uid, gid, vmm i
 	cmd := exec.Command(self, pagerArg, v.ID, strconv.Itoa(vmm), strconv.Itoa(uid))
 	cmd.Dir, cmd.Env = "/", []string{"GOMAXPROCS=2", "GOMEMLIMIT=16MiB"}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(ranges), logf, logf
-	cmd.ExtraFiles = []*os.File{sock, mem}
+	cmd.ExtraFiles = []*os.File{sock, mem, faults}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, UseCgroupFD: true, CgroupFD: int(cg.Fd()),
 		Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
 	if err := cmd.Start(); err != nil {
@@ -106,8 +116,8 @@ type guestRegion struct {
 	Offset uint64 `json:"offset"`
 }
 
-// runPager is the pager process: fd 3 listens, fd 4 is the memory file, stdin has the
-// working set. args: VM ID (so that its cmdline names the VM, see Alive), VMM pid, uid.
+// runPager is the pager process: fd 3 listens, fd 4 is the memory file, fd 5 logs the
+// faults, stdin has the working set (none: only record). args: VM ID (so that its cmdline names the VM, see Alive), VMM pid, uid.
 func runPager(args []string) error {
 	if len(args) != 3 {
 		return errors.New("usage: boatd " + pagerArg + " VM VMM-PID UID")
@@ -138,6 +148,10 @@ func runPager(args []string) error {
 	p, err := newPager(uffd, regions, mem)
 	if err != nil {
 		return err
+	}
+	p.log = os.NewFile(5, pagerLog)
+	if len(ws) == 0 {
+		p.cluster = p.page
 	}
 	return p.serve(int(vmmFD), ws)
 }
@@ -209,14 +223,21 @@ func waitReadable(fd, vmmFD int) (gone bool, err error) {
 	}
 }
 
-// pager serves one VM's faults. While a remove event (the balloon gave pages back) is
-// unread, every copy fails with EAGAIN: the queue is read then, and faults wait in it.
+// pager serves one VM's faults, each in a goroutine, while another one copies the working
+// set. mu makes "was this page given back?" and the copy after it one step, against the
+// reading of the event that says so: until that is read, the kernel refuses the copy
+// (EAGAIN). Nothing reads the disk with mu held.
 type pager struct {
 	uffd    int
 	regions []guestRegion
 	mem     []byte
 	page    uint64
-	faults  []uint64
+	cluster uint64      // copied around a fault
+	die     func(error) // the guest cannot go on
+	log     io.Writer
+	logged  int
+
+	mu      sync.Mutex
 	removed []uint64 // bitmap over mem: pages that read as zeros now
 	buf     []byte
 }
@@ -231,30 +252,47 @@ func newPager(uffd int, regions []guestRegion, mem []byte) (*pager, error) {
 	if len(regions) == 0 {
 		return nil, errors.New("no guest regions")
 	}
-	return &pager{uffd: uffd, regions: regions, mem: mem, page: page, removed: make([]uint64, size/page/64+1), buf: make([]byte, 64*uffdMsgLen)}, nil
+	return &pager{uffd: uffd, regions: regions, mem: mem, page: page, cluster: pagerCluster, die: func(err error) { log.Fatalf("pager: %v", err) },
+		removed: make([]uint64, size/page/64+1), buf: make([]byte, 64*uffdMsgLen)}, nil
 }
 
 func (p *pager) serve(vmmFD int, ws []pageRange) error {
-	for _, r := range p.regions {
-		for _, w := range ws {
-			lo, hi := max(uint64(w[0]), r.Offset)/p.page*p.page, min(uint64(w[0]+w[1])+p.page-1, r.Offset+r.Size)/p.page*p.page
-			for off := lo; off < hi; off += pagerChunk {
-				if e := p.fill(r, off-r.Offset, min(pagerChunk, hi-off)); e != 0 && !harmless(e) {
-					return fmt.Errorf("working set: %w", e)
-				}
-				if err := p.answer(); err != nil {
-					return err
-				}
-			}
-		}
-	}
+	go p.populate(ws)
 	for {
-		if err := p.answer(); err != nil {
-			return err
-		}
 		if gone, err := waitReadable(p.uffd, vmmFD); gone || err != nil {
 			return err
 		}
+		faults, err := p.drain()
+		if err != nil {
+			return err
+		}
+		for _, addr := range faults {
+			go p.fault(addr)
+		}
+	}
+}
+
+func (p *pager) populate(ws []pageRange) {
+	for _, w := range ws {
+		for _, r := range p.regions {
+			lo, hi := max(uint64(w[0]), r.Offset)/p.page*p.page, min(uint64(w[0]+w[1])+p.page-1, r.Offset+r.Size)/p.page*p.page
+			for off := lo; off < hi; off += pagerChunk {
+				p.populateChunk(r, off-r.Offset, min(pagerChunk, hi-off))
+			}
+		}
+	}
+}
+
+func (p *pager) populateChunk(r guestRegion, at, length uint64) {
+	e := p.fill(r, at, length)
+	if e == syscall.EEXIST { // a fault was faster for some of it
+		for end := at + length; at < end && length > p.page; at += p.page {
+			p.populateChunk(r, at, p.page)
+		}
+		return
+	}
+	if e != 0 && !harmless(e) {
+		p.die(fmt.Errorf("working set: %w", e))
 	}
 }
 
@@ -263,39 +301,38 @@ func harmless(e syscall.Errno) bool {
 	return e == syscall.EEXIST || e == syscall.ESRCH || e == syscall.ENOENT
 }
 
-// answer reads the queue and serves its faults.
-func (p *pager) answer() error {
-	if err := p.drain(); err != nil {
-		return err
-	}
-	for len(p.faults) > 0 {
-		addr := p.faults[0]
-		p.faults = p.faults[1:]
-		if e := p.fault(addr); e != 0 && !harmless(e) {
-			return fmt.Errorf("fault at %#x: %w", addr, e)
-		}
-	}
-	return nil
-}
-
-func (p *pager) drain() error {
+// drain reads the queue: it returns the faults and marks what the guest gave back.
+func (p *pager) drain() (faults []uint64, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for {
 		n, err := syscall.Read(p.uffd, p.buf)
 		if err == syscall.EAGAIN {
-			return nil
+			return faults, nil
 		} else if err == syscall.EINTR {
 			continue
 		} else if err != nil || n < uffdMsgLen {
-			return fmt.Errorf("reading the userfaultfd: %d bytes, %v", n, err)
+			return nil, fmt.Errorf("reading the userfaultfd: %d bytes, %v", n, err)
 		}
 		for m := p.buf[:n]; len(m) >= uffdMsgLen; m = m[uffdMsgLen:] {
 			a, b := binary.NativeEndian.Uint64(m[8:]), binary.NativeEndian.Uint64(m[16:])
 			switch m[0] {
 			case uffdEventPagefault: // flags, address
-				p.faults = append(p.faults, b)
+				faults = append(faults, b)
+				p.record(b)
 			case uffdEventRemove: // start, end
 				p.remove(a, b)
 			}
+		}
+	}
+}
+
+// record logs the page of a fault for the next restore.
+func (p *pager) record(addr uint64) {
+	for _, r := range p.regions {
+		if p.log != nil && p.logged < pagerLogs && addr >= r.Base && addr-r.Base < r.Size {
+			p.logged++
+			p.log.Write(binary.NativeEndian.AppendUint64(nil, (addr-r.Base+r.Offset)/p.page*p.page)) // best effort: a hint
 		}
 	}
 }
@@ -318,13 +355,19 @@ func (p *pager) anyRemoved(off, length uint64) bool {
 	return false
 }
 
-func (p *pager) fault(addr uint64) syscall.Errno {
+func (p *pager) fault(addr uint64) {
+	if e := p.serveFault(addr); e != 0 && !harmless(e) {
+		p.die(fmt.Errorf("fault at %#x: %w", addr, e))
+	}
+}
+
+func (p *pager) serveFault(addr uint64) syscall.Errno {
 	for _, r := range p.regions {
 		if addr < r.Base || addr-r.Base >= r.Size {
 			continue
 		}
-		at := (addr - r.Base) / pagerCluster * pagerCluster
-		if p.fill(r, at, min(pagerCluster, r.Size-at)) == 0 {
+		at := (addr - r.Base) / p.cluster * p.cluster
+		if p.fill(r, at, min(p.cluster, r.Size-at)) == 0 {
 			return 0
 		}
 		at = (addr - r.Base) / p.page * p.page // some neighbour is there already
@@ -337,26 +380,30 @@ func (p *pager) fault(addr uint64) syscall.Errno {
 }
 
 // fill gives length bytes at offset at of r their content: the file's, or zeros once the
-// guest gave them back. EAGAIN means a remove is unread: what to fill with is decided anew.
+// guest gave them back.
 func (p *pager) fill(r guestRegion, at, length uint64) syscall.Errno {
+	src := p.mem[r.Offset+at:][:length]
+	// Reads the pages from the disk before mu is taken. An error shows again in the copy.
+	syscall.Syscall(syscall.SYS_MADVISE, uintptr(unsafe.Pointer(&src[0])), uintptr(length), madvPopulateRead)
 	for {
-		if err := p.drain(); err != nil {
-			log.Printf("pager: %v", err)
-			return syscall.EIO
-		}
-		var e syscall.Errno
-		switch {
-		case !p.anyRemoved(r.Offset+at, length):
-			e = p.ioctl(uffdioCopy, r.Base+at, uint64(uintptr(unsafe.Pointer(&p.mem[r.Offset+at]))), length)
-		case length > p.page:
-			return syscall.EEXIST // page by page
-		default:
-			e = p.ioctl(uffdioZeropage, r.Base+at, length)
-		}
+		e := p.tryFill(r, at, length, src)
 		if e != syscall.EAGAIN {
 			return e
 		}
+		time.Sleep(pagerRetry) // a remove is unread: serve reads it, and what to fill with is decided anew
 	}
+}
+
+func (p *pager) tryFill(r guestRegion, at, length uint64, src []byte) syscall.Errno {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case !p.anyRemoved(r.Offset+at, length):
+		return p.ioctl(uffdioCopy, r.Base+at, uint64(uintptr(unsafe.Pointer(&src[0]))), length)
+	case length > p.page:
+		return syscall.EEXIST // page by page
+	}
+	return p.ioctl(uffdioZeropage, r.Base+at, length)
 }
 
 func (p *pager) ioctl(op uintptr, fields ...uint64) syscall.Errno {

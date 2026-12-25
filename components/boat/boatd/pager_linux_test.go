@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"net"
@@ -94,6 +95,8 @@ func TestPagerServesARealGuest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var faulted bytes.Buffer
+	p.log, p.die = &faulted, func(err error) { t.Error(err) }
 	ended := make(chan error, 1)
 	go func() { ended <- p.serve(int(vmmFD), []pageRange{{int64(3 * page), int64(40 * page)}, {0, 1}}) }()
 
@@ -122,6 +125,9 @@ func TestPagerServesARealGuest(t *testing.T) {
 	vmm.Wait()
 	if err := <-ended; err != nil {
 		t.Fatalf("the pager must end with its VMM: %v", err)
+	}
+	if first := binary.NativeEndian.Uint64(faulted.Bytes()); first != uint64(511*page) {
+		t.Fatalf("logged %d as the first fault, want page 511", first)
 	}
 }
 

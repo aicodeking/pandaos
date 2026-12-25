@@ -86,7 +86,12 @@ func (m *Manager) recordWarmWS(ctx context.Context, image, size string) error {
 	if err := agentRun(ctx, filepath.Join(m.root(v.ID), vsockUDS), []string{"python3", "-c", "import json, subprocess"}, 10); err != nil {
 		return err
 	}
-	saveWS(dir, touchedRanges(filepath.Join(m.root(v.ID), memFile)))
+	need := touchedRanges(filepath.Join(m.root(v.ID), memFile))
+	if m.pagerOf(v.ID) != 0 {
+		m.rehearseSpare(ctx, v) // also the pages of the SSH policy step
+		need = m.pagerFaults(v.ID)
+	}
+	saveWS(dir, need, nil)
 	var n int64
 	for _, r := range loadWS(dir) {
 		n += r[1]

@@ -29,10 +29,15 @@ func TestMergeRanges(t *testing.T) {
 
 func TestWorkingSetFile(t *testing.T) {
 	a, b := t.TempDir(), t.TempDir()
-	saveWS(a, []pageRange{{1 << 20, 4096}, {0, 4096}})
+	saveWS(a, []pageRange{{1 << 20, 4096}, {0, 4096}, {4096, 4096}, {1 << 20, 100}}, []pageRange{{4096, 8192}, {-1, 5}})
 	copyWS(a, b)
-	if got, want := loadWS(b), []pageRange{{0, 4096}, {1 << 20, 4096}}; !reflect.DeepEqual(got, want) {
+	// First needed first, each page once, the last dump's pages at the end.
+	if got, want := loadWS(b), []pageRange{{1 << 20, 4096}, {0, 12288}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v, want %v", got, want)
+	}
+	saveWS(a, readWS(a).Need, []pageRange{{0, wsMaxBytes}})
+	if ws := readWS(a); len(ws.Dirty) != 1 || ws.Dirty[0][1] != wsMaxDirty {
+		t.Fatalf("a big dump takes %v of the working set", ws.Dirty)
 	}
 	os.WriteFile(filepath.Join(a, wsFile), []byte("{torn"), 0o600)
 	if loadWS(a) != nil {
@@ -59,7 +64,7 @@ func TestRestorePrefetchesWorkingSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []pageRange{{0, 4096}}
-	saveWS(m.vmDir(v.ID), want)
+	saveWS(m.vmDir(v.ID), want, nil)
 	if len(got) != 0 {
 		t.Fatal("prefetch on a cold boot")
 	}
