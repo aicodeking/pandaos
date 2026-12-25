@@ -195,17 +195,26 @@ def wait_path(p, proc):
         time.sleep(0.0005)
 
 
+def clone(src, dst):
+    """A reflink; btrfs wants the same no-copy-on-write flag on both files."""
+    flags = subprocess.run(["lsattr", src], check=True, capture_output=True, text=True).stdout.split()[0]
+    if "C" in flags:
+        open(dst, "x").close()
+        subprocess.run(["chattr", "+C", dst], check=True)
+    subprocess.run(["cp", "--reflink=always", src, dst], check=True)
+
+
 def restore(tpl, firecracker, variant, tmp):
     source, huge, track = VARIANTS[variant]
     d = tempfile.mkdtemp(dir=tmp)
     procs = []
     try:
         shutil.copy(f"{tpl}/vmstate", d)
-        subprocess.run(["cp", "--reflink=always", f"{tpl}/rootfs.ext4", d], check=True)
+        clone(f"{tpl}/rootfs.ext4", f"{d}/rootfs.ext4")
         mem = {"clone": f"{d}/mem", "tmpfs": f"{TMPFS}/mem"}.get(source, f"{tpl}/mem")
         backend = {"backend_type": "File", "backend_path": mem}
         if source == "clone":
-            subprocess.run(["cp", "--reflink=always", f"{tpl}/mem", mem], check=True)
+            clone(f"{tpl}/mem", mem)
         if source == "uffd":
             procs.append(subprocess.Popen([sys.executable, os.path.abspath(__file__), "uffd", f"{d}/uffd.sock", mem, f"{tpl}/mem.ws"]))
             wait_path(f"{d}/uffd.sock", procs[-1])
@@ -303,7 +312,7 @@ def main(tpl, firecracker, out, repeats="10"):
                 for v in names[i % len(names):] + names[:i % len(names)]:  # no backing always follows the same one
                     try:
                         rows.append({"variant": v, "round": i, **restore(tpl, firecracker, v, tmp)})
-                    except (RuntimeError, OSError, ValueError) as e:
+                    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, http.client.HTTPException) as e:
                         rows.append({"variant": v, "round": i, "error": str(e)})
                         print(f"{v}: {e}", file=sys.stderr)
     finally:
