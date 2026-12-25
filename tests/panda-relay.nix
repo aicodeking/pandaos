@@ -88,14 +88,6 @@ pkgs.testers.runNixOSTest {
       relay = "self";
       package = fakePandacode;
     };
-    # TEMPORARY DIAGNOSTIC, to be reverted: relay.nix's filter blocks the relay's own chgrp.
-    systemd.services.panda-relay.serviceConfig.SystemCallFilter =
-      lib.mkForce [ "@system-service" "~@privileged" "@chown" ];
-    # TEMPORARY DIAGNOSTIC, to be reverted: with two host keys `host_keys | head -n 1`
-    # (panda-connect.sh, connect_short) dies on a broken pipe under pipefail.
-    services.openssh.hostKeys = lib.mkForce [
-      { type = "ed25519"; path = "/etc/ssh/ssh_host_ed25519_key"; }
-    ];
     # relayBundle stays the module default (the vendored bundle).
     # panda (base.nix, wheel) is in panda-connect through connectUsers' default;
     # outsider can log in over SSH but is in neither relay group.

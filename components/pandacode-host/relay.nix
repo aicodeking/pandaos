@@ -362,7 +362,10 @@ in
           RemoveIPC = true;
           LockPersonality = true;
           SystemCallArchitectures = "native";
-          SystemCallFilter = [ "@system-service" "~@privileged" ];
+          # "@chown" again after "~@privileged", which contains it: the relay chgrps its
+          # own sockets, id and secret files to its supplementary groups and exits on
+          # EPERM. With CapabilityBoundingSet empty it can do no more than that.
+          SystemCallFilter = [ "@system-service" "~@privileged" "@chown" ];
           SystemCallErrorNumber = "EPERM";
           # IP clients only ever come from loopback (a hand-made ssh -L); SSH,
           # Caddy and the local host use the Unix sockets. The relay makes no outbound connections

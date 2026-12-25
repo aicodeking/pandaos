@@ -404,7 +404,9 @@ ssh_user_line() {
 # PandaOS" and what to do on the page. One host key: ED25519 when there is one,
 # the key modern clients (PandaCode's included) negotiate; host-keys lists all.
 connect_short() {
-  key=$(host_keys | head -n 1)
+  # Not `| head -n 1`: with a second key that is a broken pipe, fatal under pipefail.
+  key=$(host_keys)
+  key=${key%%$'\n'*}
   printf 'In PandaCode click "Connect to PandaOS" and enter (SSH, no code):\n'
   printf '  address:   %s\n' "$(reachable)"
   printf '  SSH user:  %s\n' "$(ssh_user_line)"
