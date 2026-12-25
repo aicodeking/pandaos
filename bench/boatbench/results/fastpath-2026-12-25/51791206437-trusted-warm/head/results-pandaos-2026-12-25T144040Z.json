@@ -1,0 +1,63 @@
+{
+ "driver": "pandaos",
+ "run_id": "874c31",
+ "size": "default",
+ "started": "2026-12-25T14:40:40Z",
+ "host": {
+  "desc": "-",
+  "warm_pool": 1,
+  "admitted_vms": 12
+ },
+ "boatd_options": "{\"cgroupParent\":\"boat-bench\",\"reflink\":\"always\",\"bootTimeoutS\":120,\"defaultImage\":\"slim\",\"memOvercommit\":8,\"cpuOvercommit\":12,\"hostHttpsPort\":8443,\"hostHttpsAddrs\":[\"10.200.0.1\"],\"defaultTeam\":{\"maxVMs\":16},\"warmPool\":true,\"warmSpares\":1,\"uffdRestore\":true}",
+ "preset": "trusted-warm",
+ "fc_cache_type": "Unsafe",
+ "run_url": "https://github.com/aicodeking/pandaos/actions/runs/51791206437",
+ "source_commit": "51271f3deb27eea0e20b5ffc512464083329969c",
+ "client": {
+  "cpu_model": "AMD EPYC 9V74 80-Core Processor x4",
+  "os": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+  "egress": "DFW US"
+ },
+ "parts": "d",
+ "repeats": [
+  {
+   "index": 0,
+   "metrics": {
+    "create_ready_s": 2.4744860780001545,
+    "seq_write_mbps": 635.9,
+    "seq_read_mbps": 3868.0,
+    "rand_write_iops": 37992.0,
+    "rand_read_iops": 53688.0,
+    "pts_rand_read_iops": 54255.0,
+    "pts_rand_write_iops": 47230.0,
+    "pts_seq_write_mibps": 762.1,
+    "fsync_rand_write_iops": 7264.0,
+    "seq_write_endfsync_mbps": 776.2,
+    "blk_irq_cpu": 3,
+    "rand_read_irq_cpu_iops": 24547.0,
+    "rand_read_other_cpu_iops": 55319.0
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 7965,
+    "disk_gib": 50.7,
+    "cpu_model": "AMD EPYC",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "DFW",
+    "egress_country": "US"
+   },
+   "disk_tool": "fio",
+   "disk_errors": null
+  }
+ ]
+}

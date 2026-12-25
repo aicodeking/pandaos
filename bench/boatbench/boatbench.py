@@ -258,6 +258,11 @@ class Repeat:
         self.d.resume(vm)
         self.rec["metrics"]["resume_ready_s"] = wait_exec_ready(self.d, vm, t)
         self._record_calls("resume_ready_s", c1)
+        # Later resumes know from the first one which memory the guest needs.
+        self.d.stop(vm)
+        t = time.monotonic()
+        self.d.resume(vm)
+        self.rec["metrics"]["resume_again_ready_s"] = wait_exec_ready(self.d, vm, t)
 
     def drop(self, vm):
         try:

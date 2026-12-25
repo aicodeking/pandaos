@@ -16,7 +16,8 @@ import sys
 
 import report
 
-METRICS = ("create_ready_s", "from_snapshot_ready_s", "fork_ready_s", "resume_ready_s", "snapshot_s", "stop_s",
+METRICS = ("create_ready_s", "from_snapshot_ready_s", "fork_ready_s", "resume_ready_s", "resume_again_ready_s",
+           "snapshot_s", "stop_s",
            "exec_rtt_p50_ms", "api_rtt_p50_ms")
 TARGETS = ("create_ready_s", "fork_ready_s", "resume_ready_s")
 TARGET_SPEEDUP = 2.0

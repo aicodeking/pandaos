@@ -1,0 +1,219 @@
+{
+ "driver": "pandaos",
+ "run_id": "b330b1",
+ "size": "default",
+ "started": "2026-12-25T14:06:12Z",
+ "host": {
+  "desc": "-",
+  "warm_pool": 1,
+  "admitted_vms": 12
+ },
+ "boatd_options": "{\"cgroupParent\":\"boat-bench\",\"reflink\":\"always\",\"bootTimeoutS\":120,\"defaultImage\":\"slim\",\"memOvercommit\":8,\"cpuOvercommit\":12,\"hostHttpsPort\":8443,\"hostHttpsAddrs\":[\"10.200.0.1\"],\"defaultTeam\":{\"maxVMs\":16},\"warmPool\":true,\"warmSpares\":1,\"uffdRestore\":true}",
+ "preset": "trusted-warm",
+ "fc_cache_type": "Unsafe",
+ "run_url": "https://github.com/aicodeking/pandaos/actions/runs/51791206437",
+ "source_commit": "51271f3deb27eea0e20b5ffc512464083329969c",
+ "client": {
+  "cpu_model": "AMD EPYC 9V74 80-Core Processor x4",
+  "os": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+  "egress": "DFW US"
+ },
+ "parts": "d",
+ "repeats": [
+  {
+   "index": 0,
+   "metrics": {
+    "create_ready_s": 2.322355222999704,
+    "seq_write_mbps": 673.3,
+    "seq_read_mbps": 5440.9,
+    "rand_write_iops": 34588.0,
+    "rand_read_iops": 24150.0,
+    "pts_rand_read_iops": 57934.0,
+    "pts_rand_write_iops": 46797.0,
+    "pts_seq_write_mibps": 733.5,
+    "fsync_rand_write_iops": 7177.0,
+    "seq_write_endfsync_mbps": 792.8,
+    "blk_irq_cpu": 3,
+    "rand_read_irq_cpu_iops": 23618.0,
+    "rand_read_other_cpu_iops": 65440.0
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 7965,
+    "disk_gib": 50.7,
+    "cpu_model": "AMD EPYC",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "DFW",
+    "egress_country": "US"
+   },
+   "disk_tool": "fio",
+   "disk_errors": null
+  },
+  {
+   "index": 1,
+   "metrics": {
+    "create_ready_s": 0.35469851300013033,
+    "seq_write_mbps": 650.1,
+    "seq_read_mbps": 6508.8,
+    "rand_write_iops": 36394.0,
+    "rand_read_iops": 53008.0,
+    "pts_rand_read_iops": 55913.0,
+    "pts_rand_write_iops": 45723.0,
+    "pts_seq_write_mibps": 730.3,
+    "fsync_rand_write_iops": 7331.0,
+    "seq_write_endfsync_mbps": 756.2,
+    "blk_irq_cpu": 3,
+    "rand_read_irq_cpu_iops": 24396.0,
+    "rand_read_other_cpu_iops": 48754.0
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 7965,
+    "disk_gib": 50.7,
+    "cpu_model": "AMD EPYC",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "DFW",
+    "egress_country": "US"
+   },
+   "disk_tool": "fio",
+   "disk_errors": null
+  },
+  {
+   "index": 2,
+   "metrics": {
+    "create_ready_s": 0.42066420999981347,
+    "seq_write_mbps": 647.2,
+    "seq_read_mbps": 4147.5,
+    "rand_write_iops": 35458.0,
+    "rand_read_iops": 54865.0,
+    "pts_rand_read_iops": 23788.0,
+    "pts_rand_write_iops": 48796.0,
+    "pts_seq_write_mibps": 768.0,
+    "fsync_rand_write_iops": 7317.0,
+    "seq_write_endfsync_mbps": 761.3,
+    "blk_irq_cpu": 3,
+    "rand_read_irq_cpu_iops": 24097.0,
+    "rand_read_other_cpu_iops": 51738.0
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 7965,
+    "disk_gib": 50.7,
+    "cpu_model": "AMD EPYC",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "DFW",
+    "egress_country": "US"
+   },
+   "disk_tool": "fio",
+   "disk_errors": null
+  },
+  {
+   "index": 3,
+   "metrics": {
+    "create_ready_s": 0.3580455419996724,
+    "seq_write_mbps": 676.8,
+    "seq_read_mbps": 7065.3,
+    "rand_write_iops": 34009.0,
+    "rand_read_iops": 55931.0,
+    "pts_rand_read_iops": 56395.0,
+    "pts_rand_write_iops": 47593.0,
+    "pts_seq_write_mibps": 763.7,
+    "fsync_rand_write_iops": 7055.0,
+    "seq_write_endfsync_mbps": 767.8,
+    "blk_irq_cpu": 3,
+    "rand_read_irq_cpu_iops": 24615.0,
+    "rand_read_other_cpu_iops": 57562.0
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 7965,
+    "disk_gib": 50.7,
+    "cpu_model": "AMD EPYC",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "DFW",
+    "egress_country": "US"
+   },
+   "disk_tool": "fio",
+   "disk_errors": null
+  },
+  {
+   "index": 4,
+   "metrics": {
+    "create_ready_s": 0.3454677280001306,
+    "seq_write_mbps": 670.0,
+    "seq_read_mbps": 3889.9,
+    "rand_write_iops": 38847.0,
+    "rand_read_iops": 52517.0,
+    "pts_rand_read_iops": 54729.0,
+    "pts_rand_write_iops": 47443.0,
+    "pts_seq_write_mibps": 710.5,
+    "fsync_rand_write_iops": 7049.0,
+    "seq_write_endfsync_mbps": 765.6,
+    "blk_irq_cpu": 3,
+    "rand_read_irq_cpu_iops": 24292.0,
+    "rand_read_other_cpu_iops": 53263.0
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 7965,
+    "disk_gib": 50.7,
+    "cpu_model": "AMD EPYC",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "DFW",
+    "egress_country": "US"
+   },
+   "disk_tool": "fio",
+   "disk_errors": null
+  }
+ ]
+}
