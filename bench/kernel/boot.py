@@ -12,7 +12,9 @@ DIR gets samples.json, summary.json, report.md and timeline-NAME/ (raw guest out
 import argparse
 import json
 import os
+import random
 import re
+import statistics
 import sys
 import time
 
@@ -69,13 +71,29 @@ def disk(bd, vm):
     return round(1024 / min(secs["w"])), round(1024 / min(secs["r"]))
 
 
+def quiet(timeout=120):
+    """Seconds waited until the host was over 90% idle for a second: setup and deletes run on after they return."""
+    def ticks():
+        with open("/proc/stat") as f:
+            v = [int(x) for x in f.readline().split()[1:9]]
+        return v[3], sum(v)  # idle only: iowait is work still going on
+    t0, idle = time.monotonic(), 0
+    while idle < 0.9 and time.monotonic() - t0 < timeout:
+        a = ticks()
+        time.sleep(1)
+        b = ticks()
+        idle = (b[0] - a[0]) / (b[1] - a[1])
+    return round(time.monotonic() - t0, 1), round(idle, 3)
+
+
 def sample(bd, image, i, idle_s):
+    waited, idle = quiet()
     t0 = time.monotonic()
     vm = bd.create(image, "k%d-%s" % (i, image))["id"]
     t1 = time.monotonic()
     bd.exec(vm, ["true"])
     t2 = time.monotonic()
-    row = {"image": image, "i": i, "create_s": round(t1 - t0, 4), "ready_s": round(t2 - t0, 4), **bd.log_fields(vm)}
+    row = {"image": image, "i": i, "waited_s": waited, "host_idle": idle, "create_s": round(t1 - t0, 4), "ready_s": round(t2 - t0, 4), **bd.log_fields(vm)}
     settle(bd, vm)
     row.update(guest_times(bd, vm))
     row["chain"] = bd.exec(vm, ["systemd-analyze", "critical-chain", "--no-pager", "basic.target"], user="root")
@@ -153,6 +171,15 @@ def markdown(summ, images):
     return "\n".join(lines) + "\n"
 
 
+def paired(rows, images):
+    """Per-round base/head ratio of the time to the first exec: median, range, 95% bootstrap interval."""
+    a, b = ({r["i"]: r["ready_s"] for r in rows if r["image"] == im} for im in (images[0], images[-1]))
+    ratios, rng = [a[i] / b[i] for i in a if i in b], random.Random(1)
+    boots = sorted(statistics.median(rng.choices(ratios, k=len(ratios))) for _ in range(4000))
+    return "\nPaired by round, %s / %s time to the first exec: median %.2fx, 95%% CI %.2f-%.2f, range %.2f-%.2f, n=%d\n" % (
+        images[0], images[-1], statistics.median(ratios), boots[99], boots[3899], min(ratios), max(ratios), len(ratios))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--images", default="base,head")
@@ -178,8 +205,8 @@ def main():
         with open(os.path.join(a.out, name), "w") as f:
             json.dump(obj, f, indent=1)
     with open(os.path.join(a.out, "report.md"), "w") as f:
-        f.write(markdown(summ, images))
-    print(markdown(summ, images))
+        f.write(markdown(summ, images) + paired(rows, images))
+    print(markdown(summ, images) + paired(rows, images))
 
 
 if __name__ == "__main__":

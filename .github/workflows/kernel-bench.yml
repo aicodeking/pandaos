@@ -156,7 +156,7 @@ jobs:
           sudo bench/kernel/install-images.sh "$BENCH_STATE" base=/mnt/base head=/mnt/head
       - name: Cold create A/B, boot timelines
         env:
-          SAMPLES: ${{ inputs.samples || 16 }}
+          SAMPLES: ${{ inputs.samples || 20 }}
         run: |
           . "$BENCH_WORK/env"
           python3 bench/kernel/boot.py --samples "$SAMPLES" --out out/boot

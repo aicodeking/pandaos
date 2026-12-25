@@ -274,6 +274,9 @@ def report(out):
     lines = ["| variable | metric | n | A median [range] | B median [range] | B/A | 95% CI | verdict |", "|---|---|---|---|---|---|---|---|"]
     for var, d in files.items():
         v, wins, bad = decide(d["result"], noise) if var != "aa" else ("noise floor", [], [])
+        lost = [k for c, got in d["checks"].items() if c.startswith("cgroup_") for k in ("cpu_max", "cpu_weight") if got.get(k + "_ok") is False]
+        if lost:  # boatd keeps tenants apart with these; no speed makes up for it
+            v = "rejected: ignores " + ", ".join(lost)
         for m, r in d["result"].items():
             lines.append("| %s | %s | %d | %g [%g-%g] | %g [%g-%g] | %.3f | %.3f-%.3f | %s |" % (
                 var, m, r["n"], r["A"], *r["A_range"], r["B"], *r["B_range"], r["ratio"], *r["ci95"],

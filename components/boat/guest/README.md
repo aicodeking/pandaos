@@ -108,7 +108,7 @@ than it was given. sshd starts after that unit too. The unit runs the compiled
 (the `py_compile` line in the Dockerfile) and restart the unit.
 
 Left out of the boot: module loading (the kernel has no modules), generators for things a
-guest disk never has (LUKS, verity, GPT discovery, hibernation), and the automount in front of
+guest never has (LUKS, verity, GPT discovery, hibernation, `systemd.*` debug arguments), and the automount in front of
 `/proc/sys/fs/binfmt_misc`, which is mounted directly: in about one boot in five
 `systemd-binfmt.service` waited 0.75 s for it.
 

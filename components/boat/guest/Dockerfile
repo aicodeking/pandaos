@@ -122,7 +122,7 @@ RUN ln -s boat /usr/local/bin/host \
  && systemctl mask proc-sys-fs-binfmt_misc.automount \
  && systemctl add-wants sysinit.target proc-sys-fs-binfmt_misc.mount \
  && mkdir -p /etc/systemd/system-generators \
- && for g in bless-boot cryptsetup gpt-auto hibernate-resume integritysetup system-update veritysetup; do \
+ && for g in bless-boot cryptsetup debug gpt-auto hibernate-resume integritysetup run system-update veritysetup; do \
       ln -s /dev/null "/etc/systemd/system-generators/systemd-$g-generator"; done \
  && systemctl set-default multi-user.target \
  && rm -f /etc/ssh/ssh_host_* && : > /etc/machine-id \
