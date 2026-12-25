@@ -488,6 +488,9 @@ pkgs.testers.runNixOSTest {
           assert not ci_laptops(), devices()
 
       with subtest("panda-connect pending/deny/clear and rotate-secret"):
+          # The relay allows 10 pairing starts and approvals a minute with the secret
+          # (a fixed window) and the subtests above used 6: begin a new window.
+          time.sleep(61)
           tunnel_url = "http://127.0.0.1:${toString tunnelPort}"
           dev = "6f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"
           out = machine.succeed("panda-connect pending")
