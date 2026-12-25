@@ -374,7 +374,7 @@ func (m *Manager) rotateSSHTokenGuest(ctx context.Context, v VM, config []byte, 
 }
 
 func (m *Manager) installSSHPolicy(ctx context.Context, id string, r sshPolicyRequest) (_ sshPolicyReply, err error) {
-	ctx, end := startOp(ctx, "ssh-policy")
+	ctx, end := m.startOp(ctx, "ssh-policy")
 	defer func() { end(id, err) }()
 	unlock := m.lock(id)
 	defer unlock()

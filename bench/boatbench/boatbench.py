@@ -589,6 +589,7 @@ def cmd_run(a):
         os.makedirs(a.out, exist_ok=True)
         path = os.path.join(a.out, f"results-{a.driver}-{res['started'].replace(':', '')}.json")
         for i in range(a.repeats):
+            time.sleep(a.settle)
             rec = Repeat(d, run_id, i, parts, max_vms=admitted).run()
             if "c" in parts:
                 env_n = os.environ.get("BOATBENCH_CONCURRENT_N")
@@ -702,6 +703,7 @@ def main(argv=None):
     r.add_argument("--density-mem-mib", type=int, default=None,
                    help="per-VM working set in MiB for --density-workload memory (default 1024)")
     r.add_argument("--repeats", type=int, default=5)
+    r.add_argument("--settle", type=float, default=0, help="idle seconds before each repeat")
     r.add_argument("--only", default=ALL_PARTS, help="workload letters, e.g. 'a,b' (default all: abcdefg)")
     r.add_argument("--out", default="boatbench-results")
     g = sub.add_parser("report")

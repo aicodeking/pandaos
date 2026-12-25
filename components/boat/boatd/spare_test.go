@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func spareManager(t *testing.T, mod func(*Config)) (*Manager, *fakeHost, VM) {
@@ -169,6 +170,38 @@ func TestCreateRefillsTheSpare(t *testing.T) {
 	n, ok := m.spares.pop(testSpare(m))
 	if !ok || n.id == s.ID {
 		t.Fatalf("no new spare: %+v %v", n, ok)
+	}
+}
+
+// A spare is not built beside an operation, unless the host never gets quiet.
+func TestSpareWaitsForAQuietHost(t *testing.T) {
+	var g opGauge
+	g.add(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if g.waitQuiet(ctx, 0, time.Hour) {
+		t.Fatal("went on beside an operation")
+	}
+	if !g.waitQuiet(context.Background(), time.Hour, 0) {
+		t.Fatal("waited for ever on a busy host")
+	}
+	g.add(-1)
+	if !g.waitQuiet(context.Background(), 0, time.Hour) {
+		t.Fatal("did not go on when the operation ended")
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if g.waitQuiet(ctx, time.Hour, time.Hour) {
+		t.Fatal("an operation just ended")
+	}
+
+	m, _, _ := spareManager(t, nil)
+	v := mustCreate(t, m, CreateReq{Team: "t"})
+	if _, err := m.Stop(context.Background(), v.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if m.opsIn.active != 0 || m.opsIn.last.IsZero() {
+		t.Fatalf("%d operations left", m.opsIn.active)
 	}
 }
 

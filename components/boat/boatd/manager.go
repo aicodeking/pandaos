@@ -94,6 +94,7 @@ type Manager struct {
 	prefetchFn  func(*os.File, []pageRange)                      // reads a working set ahead; nil = readAhead. A test hook
 	freezeGate  func(parentID string)                            // runs just before a fork freezes its parent, under the parent lock. A test hook
 
+	opsIn      opGauge               // operations in progress (optiming.go)
 	memClones  map[string]chan error // cloneAhead, per VM (under mu)
 	cloneEarly bool                  // cloneAhead runs: a clone is always a reflink here
 	hot        hotMem                // layers of merged memory files (hotmem.go)

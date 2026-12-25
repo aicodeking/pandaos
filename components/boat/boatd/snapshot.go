@@ -660,7 +660,7 @@ func (m *Manager) createSnapshot(ctx context.Context, vmID, name string, pending
 }
 
 func (m *Manager) createSnapshotOpts(ctx context.Context, vmID, name string, pending, reprovisionSSH bool) (_ Snapshot, err error) {
-	ctx, end := startOp(ctx, "snapshot")
+	ctx, end := m.startOp(ctx, "snapshot")
 	defer func() { end(vmID, err) }()
 	if len(name) > 128 {
 		return Snapshot{}, errf(400, "name too long")

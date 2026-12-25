@@ -103,7 +103,7 @@ func (m *Manager) Create(ctx context.Context, r CreateReq) (v VM, err error) {
 			return v, err
 		}
 	}
-	ctx, end := startOp(ctx, op)
+	ctx, end := m.startOp(ctx, op)
 	defer func() { end(v.ID, err) }()
 	v, err = m.createFrom(ctx, r, warm)
 	var refused *apiErr
@@ -546,7 +546,7 @@ func (m *Manager) stop(ctx context.Context, id, reason string, force bool) (VM, 
 }
 
 func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync, resumeOnBoot bool) (_ VM, err error) {
-	ctx, end := startOp(ctx, "stop")
+	ctx, end := m.startOp(ctx, "stop")
 	defer func() { end(id, err) }()
 	unlock := m.lock(id)
 	defer unlock()
@@ -665,7 +665,7 @@ func (m *Manager) Start(ctx context.Context, id string, env map[string]string) (
 }
 
 func (m *Manager) startVM(ctx context.Context, id string, env map[string]string, ttlS *int, freshBoot bool) (_ VM, err error) {
-	ctx, end := startOp(ctx, "resume")
+	ctx, end := m.startOp(ctx, "resume")
 	defer func() { end(id, err) }()
 	if err := validEnv(env); err != nil {
 		return VM{}, err
@@ -777,7 +777,7 @@ func (m *Manager) forkOpts(ctx context.Context, id, name, team string, labels ma
 	if pending {
 		op = "fork-prepare"
 	}
-	ctx, end := startOp(ctx, op)
+	ctx, end := m.startOp(ctx, op)
 	defer func() { end(c.ID, err) }()
 	if name != "" && !reName.MatchString(name) {
 		return VM{}, errf(400, "invalid name")
@@ -912,7 +912,7 @@ func sameForkParent(a, b VM) bool {
 // a run the child must not inherit) reaches the child. The discard happens before the
 // copy is authorized: a failed removal leaves it pending.
 func (m *Manager) releaseCopy(ctx context.Context, id string, env map[string]string, freshBoot bool) (_ VM, err error) {
-	ctx, end := startOp(ctx, "fork-release")
+	ctx, end := m.startOp(ctx, "fork-release")
 	defer func() { end(id, err) }()
 	if err := validEnv(env); err != nil {
 		return VM{}, err

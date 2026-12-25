@@ -28,7 +28,8 @@ import (
 // never handed out twice.
 
 const (
-	spareDelay   = 2 * time.Second  // after a create, before its replacement is built
+	spareDelay   = 2 * time.Second  // without any operation, before a spare is built
+	spareMaxWait = 30 * time.Second // on a host that is never quiet
 	spareMaxIdle = 10 * time.Minute // a team that stopped creating pays no RAM
 
 	spareCPUWeight = "1"   // of a spare's cgroup: building one takes CPU nobody else wants
@@ -166,12 +167,9 @@ func (m *Manager) refillSpare(r CreateReq) {
 			delete(m.spares.building, k)
 			m.spares.mu.Unlock()
 		}()
-		select { // the VM just created gets the CPUs first
-		case <-m.spares.ctx.Done():
+		if !m.opsIn.waitQuiet(m.spares.ctx, m.spares.delay, spareMaxWait) {
 			return
-		case <-time.After(m.spares.delay):
 		}
-		m.waitBootQuiet(m.spares.delay)
 		if err := m.buildSpare(m.spares.ctx, k); err != nil {
 			log.Printf("spare for %s %s@%s: %v", k.team, k.image, k.size, err)
 		}
@@ -217,7 +215,7 @@ func (m *Manager) takeSpare(ctx context.Context, r CreateReq, p createPlan) (_ V
 	if !ok {
 		return VM{}, false, nil
 	}
-	ctx, end := startOp(ctx, "create-spare")
+	ctx, end := m.startOp(ctx, "create-spare")
 	defer func() { end(s.id, err) }()
 	if err := m.spareFits(ctx, s, p); err != nil {
 		log.Printf("%s: spare not used: %v", s.id, err)
