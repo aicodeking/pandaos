@@ -1,0 +1,148 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"syscall"
+	"testing"
+	"unsafe"
+)
+
+var sysUserfaultfd = map[string]uintptr{"amd64": 323, "arm64": 282}[runtime.GOARCH]
+
+// guestMemory is anonymous memory whose faults go to a userfaultfd, as Firecracker sets it up.
+func guestMemory(t *testing.T, size int) ([]byte, int) {
+	t.Helper()
+	const userModeOnly, apiVersion, eventRemove = 1, 0xAA, 1 << 3
+	fd, _, e := syscall.Syscall(sysUserfaultfd, syscall.O_CLOEXEC|syscall.O_NONBLOCK|userModeOnly, 0, 0)
+	if e != 0 {
+		t.Skipf("userfaultfd: %v", e)
+	}
+	api := [3]uint64{apiVersion, eventRemove, 0}
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, fd, 0xC018AA3F, uintptr(unsafe.Pointer(&api[0]))); e != 0 {
+		t.Skipf("UFFDIO_API with remove events: %v", e)
+	}
+	mem, err := syscall.Mmap(-1, 0, size, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := [4]uint64{uint64(uintptr(unsafe.Pointer(&mem[0]))), uint64(size), 1, 0} // missing pages
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, fd, 0xC020AA00, uintptr(unsafe.Pointer(&reg[0]))); e != 0 {
+		t.Fatalf("UFFDIO_REGISTER: %v", e)
+	}
+	return mem, int(fd)
+}
+
+func TestPagerServesARealGuest(t *testing.T) {
+	defer debug.SetGCPercent(debug.SetGCPercent(-1)) // a stopped world would stop the pager while a reader waits for it
+	page := os.Getpagesize()
+	const pages = 512
+	file := filepath.Join(t.TempDir(), "mem")
+	want := make([]byte, pages*page)
+	for i := range want {
+		want[i] = byte(i/page + i)
+	}
+	if err := os.WriteFile(file, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	guest, uffd := guestMemory(t, len(want))
+	vmm := exec.Command("sleep", "600") // stands for the VMM's life
+	if err := vmm.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer vmm.Process.Kill()
+	vmmFD, _, e := syscall.Syscall(sysPidfdOpen, uintptr(vmm.Process.Pid), 0, 0)
+	if e != 0 {
+		t.Skipf("pidfd_open: %v", e)
+	}
+
+	// The VMM's side of the handshake: two regions, the upper half of the file first.
+	sock := filepath.Join(t.TempDir(), "s")
+	lf, err := pagerListener(sock, os.Getuid(), os.Getgid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, half := uint64(uintptr(unsafe.Pointer(&guest[0]))), uint64(len(want)/2)
+	layout, _ := json.Marshal([]guestRegion{{base, half, half}, {base + half, half, 0}})
+	if _, _, err := c.WriteMsgUnix(layout, syscall.UnixRights(uffd), nil); err != nil {
+		t.Fatal(err)
+	}
+	got, regions, err := acceptVMM(int(lf.Fd()), int(vmmFD), os.Getuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem, err := mapMemFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := newPager(got, regions, mem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- p.serve(int(vmmFD), []pageRange{{int64(3 * page), int64(40 * page)}, {0, 1}}) }()
+
+	at := func(file int) int { return (file + int(half)) % len(want) } // file offset -> guest offset
+	for _, i := range []int{511, 3, 256, 0, 100, 101, 255, 42, 43} {
+		if o := i * page; !bytes.Equal(guest[at(o):at(o)+page], want[o:o+page]) {
+			t.Fatalf("page %d differs", i)
+		}
+	}
+	// The balloon gives pages back, touched and untouched ones: they read as zeros, their neighbours do not.
+	for _, i := range []int{100, 300} {
+		if err := syscall.Madvise(guest[at(i*page):at(i*page)+2*page], syscall.MADV_DONTNEED); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < pages; i++ {
+		w := want[i*page : (i+1)*page]
+		if i == 100 || i == 101 || i == 300 || i == 301 {
+			w = make([]byte, page)
+		}
+		if !bytes.Equal(guest[at(i*page):at(i*page)+page], w) {
+			t.Fatalf("page %d differs after the balloon", i)
+		}
+	}
+	vmm.Process.Kill()
+	vmm.Wait()
+	if err := <-ended; err != nil {
+		t.Fatalf("the pager must end with its VMM: %v", err)
+	}
+}
+
+func TestPagerRefusesALayoutOutsideItsFile(t *testing.T) {
+	page := uint64(os.Getpagesize())
+	mem := make([]byte, 4*page)
+	for _, r := range []guestRegion{{page, 5 * page, 0}, {page, page, 4 * page}, {page, page, ^uint64(0) - page + 1}, {page, 0, 0}, {page + 1, page, 0}, {^uint64(0) - page + 1, 2 * page, 0}} {
+		if _, err := newPager(-1, []guestRegion{r}, mem); err == nil {
+			t.Errorf("accepted %+v", r)
+		}
+	}
+	if _, err := newPager(-1, nil, mem); err == nil {
+		t.Error("accepted no region")
+	}
+	if _, err := newPager(-1, []guestRegion{{page, 2 * page, 2 * page}, {9 * page, 2 * page, 0}}, mem); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestStartPagerNeedsTheVMsCgroup(t *testing.T) {
+	if _, err := (realProcs{}).StartPager(VM{ID: "vm-a"}, t.TempDir(), nil, 1, 1, os.Getpid()); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("started without a cgroup: %v", err)
+	}
+}

@@ -93,10 +93,16 @@ func (c *fcClient) snapshot(ctx context.Context, typ, statePath, memPath string,
 // at tap0 of the VM's own netns and resumes. VMGenID (Firecracker >= 1.10,
 // x86_64) is bumped on every load, so a guest kernel with the vmgenid driver
 // reseeds its CRNG on its own as well.
-func (c *fcClient) restore(ctx context.Context, trackDirty bool) error {
+//
+// paged: a pager listens on pagerSock and serves mem's pages (pager.go).
+func (c *fcClient) restore(ctx context.Context, trackDirty, paged bool) error {
+	backend := map[string]string{"backend_type": "File", "backend_path": memFile}
+	if paged {
+		backend = map[string]string{"backend_type": "Uffd", "backend_path": pagerSock}
+	}
 	return c.call(ctx, "PUT", "/snapshot/load", map[string]any{
 		"snapshot_path":     vmstate,
-		"mem_backend":       map[string]string{"backend_type": "File", "backend_path": memFile},
+		"mem_backend":       backend,
 		"resume_vm":         true,
 		"track_dirty_pages": trackDirty,
 		"network_overrides": []map[string]string{{"iface_id": "eth0", "host_dev_name": guestTap}},
@@ -192,6 +198,8 @@ type procs interface {
 	Adopt(pid int, id string) <-chan struct{}
 	Alive(pid int, id string) bool
 	Kill(pid int)
+	// StartPager starts the pager of the VMM vmm (pager.go). It ends with that VMM.
+	StartPager(v VM, root string, ws []pageRange, uid, gid, vmm int) (pid int, err error)
 }
 
 type realProcs struct{ cfg Config }

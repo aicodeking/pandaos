@@ -1,0 +1,109 @@
+package main
+
+import (
+	"log"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ---- pager (uffdRestore) ----
+//
+// A restored guest's first steps touch some 12000 pages of its memory file, and each one
+// costs a fault that looks the page up in the page cache, and often a second one that
+// copies it. With uffdRestore Firecracker maps anonymous memory instead and hands its
+// faults to a process of ours, the pager: it copies the recorded working set (memws.go)
+// in bulk while the VMM starts, then serves the pages nobody foresaw.
+//
+// The guest cannot run without its pager, so the two live and die together. The pager
+// runs in the VM's cgroup (its memory counts there, and it outlives boatd as the VMM
+// does), as the VM's uid, with nothing but the VM's own memory file. It exits with the
+// VMM. If it dies first, boatd kills the VMM: the VM is then stopped, as after a VMM
+// crash, not hung. A restore whose pager does not start maps the file as before.
+
+const (
+	pagerArg  = "-pager"    // re-executes boatd as a pager
+	pagerSock = "uffd.sock" // in the jail root: Firecracker connects to it
+	pagerPID  = "pager.pid" // in the VM's dir, outside the jail
+	pagerWait = 2 * time.Second
+)
+
+// startPager starts the pager of v's VMM and reports whether the restore can use it.
+func (m *Manager) startPager(v VM, root string, uid, gid, vmm int) bool {
+	ws := loadWS(m.vmDir(v.ID))
+	if !m.cfg.UffdRestore || len(ws) == 0 { // nothing recorded: the file mapping's faults are cheaper
+		return false
+	}
+	pid, err := m.procs.StartPager(v, root, ws, uid, gid, vmm)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(m.vmDir(v.ID), pagerPID), []byte(strconv.Itoa(pid)), 0o600)
+		if err != nil {
+			m.procs.Kill(pid)
+		}
+	}
+	if err != nil {
+		log.Printf("%s: no pager, the restore maps its memory file: %v", v.ID, err)
+		return false
+	}
+	go m.watchPager(v.ID, vmm, m.procs.Adopt(pid, v.ID))
+	return true
+}
+
+// pagerOf is the recorded pager of a VM's VMM; 0: it has none.
+func (m *Manager) pagerOf(id string) int {
+	b, err := os.ReadFile(filepath.Join(m.vmDir(id), pagerPID))
+	if err != nil {
+		return 0
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	return max(pid, 0)
+}
+
+// watchPager kills the VMM when its pager ends first.
+func (m *Manager) watchPager(id string, vmm int, done <-chan struct{}) {
+	select {
+	case <-done:
+	case <-m.watchStop:
+		return
+	}
+	if m.procs.Alive(vmm, id) {
+		log.Printf("%s: the pager died; killing firecracker pid %d, which cannot run without it", id, vmm)
+		m.procs.Kill(vmm)
+	}
+}
+
+// adoptPager takes over the pager of the live VMM vmm after a boatd restart. false: the
+// pager is dead, and so is the VMM now.
+func (m *Manager) adoptPager(id string, vmm int) bool {
+	pid := m.pagerOf(id)
+	if pid == 0 {
+		return true
+	}
+	if !m.procs.Alive(pid, id) {
+		log.Printf("%s: the pager died while boatd was down; killing firecracker pid %d", id, vmm)
+		m.procs.Kill(vmm)
+		return false
+	}
+	go m.watchPager(id, vmm, m.procs.Adopt(pid, id))
+	return true
+}
+
+// reapPager waits for the pager of a dead VMM to be gone, so that the VM's cgroup is empty.
+func (m *Manager) reapPager(id string) {
+	pid := m.pagerOf(id)
+	if pid == 0 {
+		return
+	}
+	deadline := time.Now().Add(pagerWait)
+	for i := 0; m.procs.Alive(pid, id); i++ {
+		m.procs.Kill(pid)
+		if time.Now().After(deadline) {
+			log.Printf("%s: pager %d did not exit after SIGKILL", id, pid)
+			return
+		}
+		time.Sleep(procExitStep(i))
+	}
+	os.Remove(filepath.Join(m.vmDir(id), pagerPID))
+}

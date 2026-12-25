@@ -3,7 +3,8 @@
  "trusted": {},
  "trusted-warm": {
   "warmPool": true,
-  "warmSpares": 1
+  "warmSpares": 1,
+  "uffdRestore": true
  },
  "trusted-writeback": {
   "diskCache": "Writeback"

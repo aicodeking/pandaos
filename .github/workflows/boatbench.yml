@@ -282,6 +282,8 @@ jobs:
         with:
           go-version-file: components/boat/boatd/go.mod
           cache: false
+      - name: Linux-only boatd tests (the nix sandbox may lack userfaultfd)
+        run: cd components/boat/boatd && go test -v -run 'Pager|Resident|SetPages' .
       - name: Base and head in turn (workload b)
         if: inputs.sides == 'ab'
         env:
@@ -318,7 +320,7 @@ jobs:
           REPEATS: ${{ inputs.repeats }}
           BENCH_WORK: /mnt/bb-mem
           BENCH_STATE: /var/lib/bb-mem
-          BOATBENCH_BOATD_OPTIONS: '{"warmSpares": 0}'
+          BOATBENCH_BOATD_OPTIONS: '{"warmSpares": 0, "uffdRestore": false}'
         run: |
           set -o pipefail
           mkdir -p results

@@ -38,6 +38,8 @@ type fakeHost struct {
 	idleS      float64
 	hangOps    map[string]bool // agent ops the guest never answers
 	starts     int             // processes started
+	failPager  bool            // no pager starts
+	pagers     map[int]int     // VMM pid -> its pager's
 	failStart  int             // fail the failStart-th process start (1-based; 0 = never)
 	failResume int             // refuse this many resumes (PATCH /vm Resumed) with 503
 	failSnap   int             // refuse this many snapshot creates like a full team quota (EDQUOT)
@@ -214,7 +216,32 @@ func (h *fakeHost) Alive(pid int, id string) bool {
 	}
 }
 
+// StartPager: a process that ends with its VMM, like the real one.
+func (h *fakeHost) StartPager(v VM, root string, ws []pageRange, uid, gid, vmm int) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.failPager || len(ws) == 0 {
+		return 0, fmt.Errorf("fake: no pager")
+	}
+	if h.pagers == nil {
+		h.pagers = map[int]int{}
+	}
+	h.next++
+	h.vms[h.next] = &fakeFC{h: h, id: v.ID, root: root, pid: h.next, done: make(chan struct{})}
+	h.pagers[vmm] = h.next
+	return h.next, os.WriteFile(filepath.Join(root, pagerSock), nil, 0o600)
+}
+
+func (h *fakeHost) pagerOf(vmm int) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.pagers[vmm]
+}
+
 func (h *fakeHost) Kill(pid int) {
+	if p := h.pagerOf(pid); p != 0 {
+		defer h.Kill(p)
+	}
 	if f := h.fc(pid); f != nil {
 		f.once.Do(func() {
 			f.mu.Lock()
@@ -360,6 +387,7 @@ func (f *fakeFC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fault(w, "no snapshot files")
 			return
 		}
+		f.record("backend " + mb["backend_type"].(string))
 		ov, _ := body["network_overrides"].([]any)
 		if len(ov) == 1 {
 			f.mu.Lock()

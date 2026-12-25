@@ -28,6 +28,12 @@ func main() {
 	if len(os.Args) > 3 && os.Args[1] == ksmExecArg { // before flag parsing: argv belongs to the jailer
 		log.Fatal(ksmExec(os.Args[3:]))
 	}
+	if len(os.Args) > 2 && os.Args[1] == pagerArg {
+		if err := runPager(os.Args[2:]); err != nil {
+			log.Fatalf("pager of %s: %v", os.Args[2], err)
+		}
+		return
+	}
 	cfgPath := flag.String("config", "/etc/boat/boatd.json", "config file")
 	showVersion := flag.Bool("version", false, "print version")
 	measure := flag.Bool("measure-disk", false, "measure stateDir's disk once for ioCost, write stateDir/"+ioCostModelFile+" and exit")

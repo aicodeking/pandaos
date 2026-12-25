@@ -26,13 +26,24 @@ type crashOp struct {
 }
 
 func crashOps() []crashOp {
-	withData := func(t *testing.T, m *Manager) string {
+	stopped := func(t *testing.T, m *Manager) string {
 		v, err := m.Create(context.Background(), CreateReq{Team: "t"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		putKeep(t, m, v.ID)
+		if _, err := m.Stop(context.Background(), v.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		saveWS(m.vmDir(v.ID), []pageRange{{0, 4096}}) // so that restores get a pager
 		return v.ID
+	}
+	withData := func(t *testing.T, m *Manager) string {
+		id := stopped(t, m)
+		if _, err := m.Start(context.Background(), id, nil); err != nil {
+			t.Fatal(err)
+		}
+		return id
 	}
 	return []crashOp{
 		{"create", func(*testing.T, *Manager) string { return "" }, func(ctx context.Context, m *Manager, _ string) error {
@@ -71,13 +82,7 @@ func crashOps() []crashOp {
 			}
 			return err
 		}},
-		{"resume", func(t *testing.T, m *Manager) string {
-			id := withData(t, m)
-			if _, err := m.Stop(context.Background(), id, ""); err != nil {
-				t.Fatal(err)
-			}
-			return id
-		}, func(ctx context.Context, m *Manager, id string) error {
+		{"resume", stopped, func(ctx context.Context, m *Manager, id string) error {
 			_, err := m.Start(ctx, id, nil)
 			return err
 		}},
@@ -112,11 +117,14 @@ func atStages(f func(context.Context) error, hook func(n int, name string)) erro
 func TestCrashAtEveryStage(t *testing.T) {
 	for _, op := range crashOps() {
 		var names []string
-		m, h := newTestManager(t, nil)
+		m, h := newTestManager(t, func(c *Config) { c.UffdRestore = true })
 		id := op.prepare(t, m)
 		if err := atStages(func(ctx context.Context) error { return op.run(ctx, m, id) },
 			func(_ int, name string) { names = append(names, name) }); err != nil {
 			t.Fatalf("%s: %v", op.name, err)
+		}
+		if want := map[string]int{"resume": 1, "fork": 2, "fork-pending": 2}[op.name]; len(h.pagers) < want {
+			t.Fatalf("%s: %d pagers, want %d: the crashes would miss them", op.name, len(h.pagers), want)
 		}
 		killAll(h)
 		if len(names) < 5 {
@@ -134,7 +142,7 @@ func TestCrashAtEveryStage(t *testing.T) {
 }
 
 func crashAt(t *testing.T, op crashOp, at int, vmmsDie bool) {
-	m, h := newTestManager(t, nil)
+	m, h := newTestManager(t, func(c *Config) { c.UffdRestore = true })
 	id := op.prepare(t, m)
 	m.flushUsage()
 	crashed, finished := make(chan struct{}), make(chan error, 1)
@@ -208,6 +216,7 @@ func noLeaks(t *testing.T, m *Manager, h *fakeHost) {
 		ids[v.ID] = true
 		if v.State == Running {
 			pids[v.PID], netns[netnsFor(v.Index)] = true, true
+			pids[h.pagerOf(v.PID)] = true
 		}
 	}
 	h.mu.Lock()

@@ -106,6 +106,7 @@ type Config struct {
 	WarmPool       bool   `json:"warmPool"`       // create restores a booted template of the image + size
 	WarmSpares     int    `json:"warmSpares"`     // with warmPool: VMs kept restored and idle on the whole host, at most one per team, image and size (spare.go); each holds its RAM; 0 = off
 	KSMTeam        string `json:"ksmTeam"`        // "" off; one team's VMs may merge; "*" all (one trust domain only)
+	UffdRestore    bool   `json:"uffdRestore"`    // restores copy the recorded working set ahead through a pager process per VM (pager.go); needs cgroup limits, else the memory file is mapped
 	VCPUCPUWeight  int    `json:"vcpuCpuWeight"`  // cpu.weight of <vm>/vcpu, the VM's vCPU threads apart from the VMM thread (vcpucg.go); 0 = one cgroup
 	CPUTraceS      int    `json:"cpuTraceS"`      // log each running VM's per-thread CPU and PSI every N s; 0 = off
 	// HugePages: guest memory on 2 MiB hugetlbfs pages (Firecracker huge_pages). Needs host
@@ -346,6 +347,9 @@ func (c Config) validate() error {
 	}
 	if c.WarmSpares < 0 || (c.WarmSpares > 0 && !c.WarmPool) {
 		return fmt.Errorf("warmSpares must be >= 0 and needs warmPool")
+	}
+	if c.UffdRestore && (c.HugePages || c.UntrustedTenants) {
+		return fmt.Errorf("uffdRestore needs hugePages and untrustedTenants off")
 	}
 	if c.UplinkSharePct < 0 || c.UplinkSharePct > 100 || c.JailGID < 0 {
 		return fmt.Errorf("uplinkSharePct must be 0-100 and jailGid >= 0")

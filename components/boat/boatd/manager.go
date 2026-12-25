@@ -1417,6 +1417,9 @@ func (m *Manager) reconcile() error {
 		}
 		alive := v.PID > 0 && m.procs.Alive(v.PID, v.ID)
 		if alive && v.State == Running {
+			alive = m.adoptPager(v.ID, v.PID)
+		}
+		if alive && v.State == Running {
 			v = m.dropCutDump(v)
 			if m.cfg.standaloneReady(v) {
 				if _, err := m.update(v.ID, "", func(x *VM) { x.SSHPolicyReady = true }); err != nil {
@@ -1553,6 +1556,7 @@ func (m *Manager) watch(id string, pid int, done <-chan struct{}) {
 
 // killWait kills the VM's firecracker and waits for it to be gone.
 func (m *Manager) killWait(id string, pid int) {
+	defer m.reapPager(id)
 	closeAgentConns(filepath.Join(m.root(id), vsockUDS)) // the guest's vsock dies with the VMM
 	if pid <= 0 {
 		return

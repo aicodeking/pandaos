@@ -372,6 +372,7 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, restore, syncBefore bo
 	root := m.root(v.ID)
 	os.Remove(filepath.Join(root, apiSock))
 	os.Remove(filepath.Join(root, vsockUDS))
+	os.Remove(filepath.Join(m.vmDir(v.ID), pagerPID)) // the last VMM's, gone with it
 	// A new VMM: conns to the last one are stale.
 	closeAgentConns(filepath.Join(root, vsockUDS))
 	if !restore { // a cold boot has no memory base
@@ -393,6 +394,7 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, restore, syncBefore bo
 		return v, err
 	}
 	go m.watch(v.ID, pid, done)
+	paged := restore && m.startPager(v, root, uid, gid, pid)
 	// Bounded like the guest agent, not by a few seconds: binding the socket is an inode
 	// create in the state dir, which a btrfs commit with GiBs in writeback (a snapshot
 	// just dumped) stalls for longer than that. A dead firecracker still fails at once.
@@ -400,7 +402,7 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, restore, syncBefore bo
 	t1 := stage(ctx, "sock", t)
 	fc := newFC(filepath.Join(root, apiSock))
 	if err == nil && restore {
-		if err = fc.restore(ctx, m.cfg.DiffSnapshots); err == nil {
+		if err = fc.restore(ctx, m.cfg.DiffSnapshots, paged); err == nil {
 			// vmstate is consumed; mem stays: it backs the guest (MAP_PRIVATE) and is the next diff's base.
 			os.Remove(filepath.Join(root, vmstate))
 		}
