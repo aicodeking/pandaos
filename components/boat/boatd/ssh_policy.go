@@ -366,7 +366,9 @@ func (m *Manager) rotateSSHTokenGuest(ctx context.Context, v VM, config []byte, 
 	return false, err
 }
 
-func (m *Manager) installSSHPolicy(ctx context.Context, id string, r sshPolicyRequest) (sshPolicyReply, error) {
+func (m *Manager) installSSHPolicy(ctx context.Context, id string, r sshPolicyRequest) (_ sshPolicyReply, err error) {
+	ctx, end := startOp(ctx, "ssh-policy")
+	defer func() { end(id, err) }()
 	unlock := m.lock(id)
 	defer unlock()
 	v, err := m.get(id)
@@ -453,13 +455,16 @@ func (m *Manager) installSSHPolicy(ctx context.Context, id string, r sshPolicyRe
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	t0 := time.Now()
 	if err = m.installSSHPolicyGuest(ctx, v, helper, config, digest, helperDigest); err != nil {
 		return sshPolicyReply{}, err
 	}
+	t0 = stage(ctx, "guest", t0)
 	if err = m.syncNet(); err != nil {
 		_, uerr := m.update(id, "", func(x *VM) { x.SSHPolicyReady = false })
 		return sshPolicyReply{}, errors.Join(err, uerr, m.syncNet())
 	}
+	stage(ctx, "publish", t0)
 	rep, ok := m.committedSSHPolicyReply(v, digest)
 	if !ok {
 		return sshPolicyReply{}, errf(409, "SSH boot changed before publication")
