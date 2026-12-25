@@ -372,6 +372,17 @@ pkgs.testers.runNixOSTest {
           # -f keeps ssh's stdio; without the redirects the driver would wait on it forever.
           client.succeed(f"ssh {ssh_opts} -f -N -L ${toString tunnelPort}:{tunnel_sock} panda@machine </dev/null >/dev/null 2>&1")
           client.wait_for_open_port(${toString tunnelPort})
+          # TEMPORARY DIAGNOSTIC, to be removed: which ssh form loses the driver's reply?
+          assert client.shell
+          client.shell.settimeout(60)
+          for flag in ["-n", ""]:
+              for i in range(400):
+                  try:
+                      client.succeed(f"ssh {flag} {ssh_opts} panda@machine cat {id_file}")
+                  except TimeoutError:
+                      raise Exception(f"STRESS hang: ssh flag={flag!r} call {i}")
+              print(f"STRESS ok: ssh flag={flag!r} 400 calls")
+          client.shell.settimeout(None)
           tunnel_url = "http://127.0.0.1:${toString tunnelPort}"
           via = json.loads(client.succeed(f"curl -sf {tunnel_url}/v1/relay"))
           assert via["id"] == info["id"] and via["fingerprint"] == info["fingerprint"], via
