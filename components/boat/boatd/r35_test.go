@@ -223,6 +223,11 @@ func TestR35StorageCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	eventually(t, "the snapshot's background sync", func() bool { // it invalidates too
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return !m.snaps[s.ID].Unsynced
+	})
 	rep, _ := m.Usage(time.Time{})
 	if walks() != 2 || len(rep.Storage) != 1 || rep.Storage[0].Snapshots != 1 {
 		t.Fatalf("snapshot create not seen: walks=%d %+v", walks(), rep.Storage)
