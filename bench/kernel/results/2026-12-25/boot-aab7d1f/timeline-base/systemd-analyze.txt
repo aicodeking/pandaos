@@ -1,0 +1,33 @@
+Startup finished in 886ms (kernel) + 2.099s (userspace) = 2.985s 
+multi-user.target reached after 2.074s in userspace.
+The time when unit became active or started is printed after the "@" character.
+The time the unit took to start is printed after the "+" character.
+
+boat-agent.service @892ms
+└─boat-growfs.service @443ms +446ms
+  └─local-fs.target @431ms
+    └─local-fs-pre.target @431ms
+      └─systemd-tmpfiles-setup-dev.service @406ms +24ms
+        └─systemd-tmpfiles-setup-dev-early.service @302ms +72ms
+          └─systemd-journald.socket @264ms
+            └─-.mount @238ms
+              └─-.slice @236ms
+The time when unit became active or started is printed after the "@" character.
+The time the unit took to start is printed after the "+" character.
+
+multi-user.target @2.074s
+└─docker.service @1.294s +779ms
+  └─containerd.service @862ms +413ms
+    └─dbus.service @777ms +54ms
+      └─basic.target @775ms
+        └─sockets.target @774ms
+          └─docker.socket @757ms +17ms
+            └─sysinit.target @754ms
+              └─boat-managed-env.service @444ms +309ms
+                └─local-fs.target @431ms
+                  └─local-fs-pre.target @431ms
+                    └─systemd-tmpfiles-setup-dev.service @406ms +24ms
+                      └─systemd-tmpfiles-setup-dev-early.service @302ms +72ms
+                        └─systemd-journald.socket @264ms
+                          └─-.mount @238ms
+                            └─-.slice @236ms

@@ -1,0 +1,35 @@
+779ms docker.service
+488ms dev-vda.device
+446ms boat-growfs.service
+413ms containerd.service
+309ms boat-managed-env.service
+217ms systemd-udev-trigger.service
+181ms ssh.service
+147ms systemd-udevd.service
+129ms systemd-journald.service
+116ms systemd-journal-flush.service
+ 98ms systemd-logind.service
+ 82ms systemd-sysctl.service
+ 72ms systemd-tmpfiles-setup-dev-early.service
+ 69ms modprobe@efi_pstore.service
+ 68ms systemd-binfmt.service
+ 62ms modprobe@drm.service
+ 54ms dbus.service
+ 53ms systemd-random-seed.service
+ 53ms modprobe@fuse.service
+ 47ms modprobe@configfs.service
+ 46ms systemd-remount-fs.service
+ 46ms modprobe@loop.service
+ 45ms dev-hugepages.mount
+ 44ms dev-mqueue.mount
+ 43ms modprobe@dm_mod.service
+ 43ms sys-kernel-debug.mount
+ 40ms systemd-tmpfiles-setup.service
+ 24ms systemd-tmpfiles-setup-dev.service
+ 24ms systemd-modules-load.service
+ 20ms systemd-update-utmp.service
+ 18ms systemd-user-sessions.service
+ 17ms docker.socket
+ 11ms proc-sys-fs-binfmt_misc.mount
+ 10ms sys-fs-fuse-connections.mount
+  8ms systemd-update-utmp-runlevel.service
