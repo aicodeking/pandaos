@@ -21,6 +21,8 @@ type opTimer struct {
 
 	mu     sync.Mutex
 	stages []string
+
+	at func(stage string) // test hook: an operation reached the end of this stage
 }
 
 type opTimerKey struct{}
@@ -40,6 +42,9 @@ func stage(ctx context.Context, name string, t0 time.Time) time.Time {
 	now := time.Now()
 	if t, ok := ctx.Value(opTimerKey{}).(*opTimer); ok {
 		t.add(name, now.Sub(t0))
+		if t.at != nil {
+			t.at(name)
+		}
 	}
 	return now
 }

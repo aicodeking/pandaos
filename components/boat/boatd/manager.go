@@ -1359,6 +1359,12 @@ func (m *Manager) reconcile() error {
 	}
 	promotedAdopted := false
 	for _, v := range vms {
+		if v.PID == 0 {
+			if pid := m.launchedPID(v); pid > 0 {
+				log.Printf("%s: killing firecracker pid %d, started but never recorded", v.ID, pid)
+				m.procs.Kill(pid)
+			}
+		}
 		if v.PendingCopy {
 			if v.PID > 0 && m.procs.Alive(v.PID, v.ID) {
 				m.procs.Kill(v.PID)
@@ -1395,6 +1401,7 @@ func (m *Manager) reconcile() error {
 		}
 		alive := v.PID > 0 && m.procs.Alive(v.PID, v.ID)
 		if alive && v.State == Running {
+			v = m.dropCutDump(v)
 			if m.cfg.standaloneReady(v) {
 				if _, err := m.update(v.ID, "", func(x *VM) { x.SSHPolicyReady = true }); err != nil {
 					return err
@@ -1404,6 +1411,7 @@ func (m *Manager) reconcile() error {
 			go func(v VM) { // a crash may have left them lifted; a new dump owns its limits
 				unlock := m.lock(v.ID)
 				defer unlock()
+				m.unpause(v)
 				if m.dumpGeneration(v.ID) == 0 {
 					m.setMemLimits(v)
 				}
