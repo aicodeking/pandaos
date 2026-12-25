@@ -37,6 +37,7 @@ RAW = {
     "journal.txt": "journalctl -m _BOOT_ID=$(tr -d - </proc/sys/kernel/random/boot_id) -o short-monotonic --no-pager",
     "ext4.txt": "dumpe2fs -h /dev/vda 2>/dev/null; cat /proc/diskstats",
     "cmdline.txt": "cat /proc/cmdline; uname -a; free -m",
+    "devices.txt": "find /sys/devices -name uevent | sed -E 's#/sys/devices/##; s#[0-9]+/uevent$#N#; s#/uevent$##' | sort | uniq -c | sort -rn | head -40",
 }
 PHASES = ["ready_s", "create_s", "agent_ms", "boot_ms", "identity_ms", "kernel_ms", "generators_start_ms", "units_loaded_ms",
           "agent_start_ms", "agent_ready_ms", "basic_target_ms", "disk_grown_ms"]

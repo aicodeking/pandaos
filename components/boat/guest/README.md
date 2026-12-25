@@ -60,7 +60,8 @@ options, so a trim cannot drop one unnoticed.
 
 `trim.config` sets `swiotlb=noforce` in the built-in command line (no Firecracker device
 needs the 64 MiB bounce buffer the kernel otherwise zeroes at boot), creates no loop
-devices up front (`losetup -f` still makes them) and leaves out bpfilter, whose helper
+devices up front (`losetup -f` still makes them), has no virtual terminals (`/dev/tty1`; there
+is no display, the console is `ttyS0`) and no in-kernel Diffie-Hellman, and leaves out bpfilter, whose helper
 needs a module loader.
 
 Already in the Firecracker config: virtio-net/blk/vsock, overlayfs, fuse, cgroup v2

@@ -115,7 +115,7 @@ build_rootfs() {
     # Tight fit: content + 3% + journal/metadata; grow 5% per retry if mkfs runs
     # out of room. No reserved blocks; first boot grows the fs to the disk.
     # (resize2fs -M overestimates its minimum and never shrank this image.)
-    # resize=: descriptor blocks reserved for growth to 512 GiB, not 1024x this size: the
+    # resize=: descriptor blocks reserved for growth to 256 GiB (xlarge has 251), not 1024x this size: the
     # first boot zeroes them in every backup group, one 4 KiB write each. A bigger disk still
     # grows online (the kernel converts to meta_bg; test-in-vm.sh checks it).
     # (-G 64 for fewer, larger flex groups was tried: three times the writes, not faster.)
@@ -123,7 +123,7 @@ build_rootfs() {
     for try in 1 2 3 4 5 6 7 8 9 10; do
       rm -f "$IMG"; truncate -s "${size}M" "$IMG"
       if mkfs.ext4 -q -F -m 0 -J size=64 -N $(( files * 6 / 5 + 16384 )) -L boatroot \
-           -E root_owner=0:0,resize=$((512 << 18)) -d /r "$IMG" 2>/tmp/mkfs.err; then break; fi
+           -E root_owner=0:0,resize=$((256 << 18)) -d /r "$IMG" 2>/tmp/mkfs.err; then break; fi
       [ "$try" = 10 ] && { cat /tmp/mkfs.err >&2; exit 1; }
       size=$(( size * 105 / 100 ))
     done

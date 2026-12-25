@@ -136,7 +136,7 @@ pass "exec (user, exit code, timeout)"
 size_gb=$(vexec 30 root sh -c "df -BG --output=size / | tail -1 | tr -dc 0-9")
 (( size_gb >= DISK_GB - 1 )) || fail "rootfs not grown (${size_gb}G)"
 pass "rootfs grown to ${size_gb}G"
-# Past the descriptor blocks build.sh reserves (512 GiB) the kernel must convert to meta_bg.
+# Past the descriptor blocks build.sh reserves (256 GiB) the kernel must convert to meta_bg.
 # The same step in small, on a loop device: reserved for 16 GiB, grown to 40.
 vexec 90 root sh -ec 'f=/root/grow.img; truncate -s 200M $f; mkfs.ext4 -q -E resize=$((16 << 18)) $f
   mkdir -p /mnt/grow; mount -o loop $f /mnt/grow; echo kept > /mnt/grow/x; truncate -s 40G $f
