@@ -269,7 +269,7 @@ func (m *Manager) installSSHPolicyGuest(ctx context.Context, v VM, helper, confi
 	}
 	if helperSupportsFastInstall(helper) {
 		var handled bool
-		if handled, err = sshPolicyOp(ctx, sock, "install-and-verify", helperDigest, config, digest, v.SSHBootEpoch, check); !handled {
+		if handled, err = m.sshPolicyOp(ctx, v, sock, "install-and-verify", helperDigest, config, digest, v.SSHBootEpoch, check); !handled {
 			err = runSSHPolicyArgsOpt(ctx, sock, []string{"install-and-verify", "--expect-helper-sha256", helperDigest}, false, config, digest, v.SSHBootEpoch, check)
 		}
 		if err != nil && ctx.Err() == nil && check() == nil {
@@ -343,7 +343,7 @@ func (m *Manager) rotateSSHTokenGuest(ctx context.Context, v VM, config []byte, 
 	if err := check(); err != nil {
 		return false, err
 	}
-	handled, err := sshPolicyOp(ctx, sock, "rotate-token", helperDigest, config, digest, v.SSHBootEpoch, check)
+	handled, err := m.sshPolicyOp(ctx, v, sock, "rotate-token", helperDigest, config, digest, v.SSHBootEpoch, check)
 	if !handled {
 		err = runSSHPolicyChecked(ctx, sock, "rotate-token", config, digest, v.SSHBootEpoch, check)
 	}

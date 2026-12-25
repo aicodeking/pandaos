@@ -16,24 +16,26 @@ func TestSSHPolicyOpAndFallback(t *testing.T) {
 		_, digest, _ := canonicalSSHConfig(r.Config)
 		return map[string]any{"version": 1, "config_digest": digest, "boot_epoch": r.BootEpoch, "readiness": true}
 	}
+	const both = "install-and-verify,rotate-token"
 	for _, c := range []struct {
 		name  string
 		reply func(sshPolicyRequest) map[string]any
 		execs int
+		asked string // the op, for an install and a rotation
 		fails bool
 	}{
-		{"op", func(r sshPolicyRequest) map[string]any { return map[string]any{"ok": true, "proof": proof(r)} }, 0, false},
+		{"op", func(r sshPolicyRequest) map[string]any { return map[string]any{"ok": true, "proof": proof(r)} }, 0, both, false},
 		{"old agent", func(sshPolicyRequest) map[string]any {
 			return map[string]any{"error": "unknown op: 'ssh_policy'", "code": "invalid_argument"}
-		}, 1, false},
+		}, 1, "install-and-verify", false},
 		{"other helper", func(sshPolicyRequest) map[string]any {
 			return map[string]any{"error": "helper digest mismatch", "code": "helper_mismatch"}
-		}, 1, false},
+		}, 1, both, false},
 		{"foreign proof", func(r sshPolicyRequest) map[string]any {
 			p := proof(r)
 			p["boot_epoch"] = "another boot"
 			return map[string]any{"ok": true, "proof": p}
-		}, -1, true},
+		}, -1, "", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m, _ := newTestManager(t, nil)
@@ -83,7 +85,7 @@ func TestSSHPolicyOpAndFallback(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if got := strings.Join(modes, ","); got != "install-and-verify,rotate-token" || execs != 2*c.execs {
+			if got := strings.Join(modes, ","); got != c.asked || execs != 2*c.execs {
 				t.Fatalf("ops %q, execs %d, want %d", got, execs, 2*c.execs)
 			}
 		})

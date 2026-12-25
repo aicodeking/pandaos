@@ -97,6 +97,7 @@ type Manager struct {
 	opsIn      opGauge               // operations in progress (optiming.go)
 	memClones  map[string]chan error // cloneAhead, per VM (under mu)
 	cloneEarly bool                  // cloneAhead runs: a clone is always a reflink here
+	noPolicyOp sync.Map              // [team, image] whose agent has no ssh_policy op (until boatd restarts)
 	hot        hotMem                // layers of merged memory files (hotmem.go)
 	dio        dumpIO                // dumps capped while VMs boot (writeback.go)
 

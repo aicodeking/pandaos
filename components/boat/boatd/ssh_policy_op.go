@@ -15,15 +15,24 @@ import (
 // bytes with helperDigest and answers with the same proof the helper prints.
 //
 // handled is false when the exec path has to do it: an agent without the op, one that
-// answers without a proof, or another helper on the guest's disk.
-func sshPolicyOp(ctx context.Context, sock, mode, helperDigest string, config []byte, digest, epoch string, check func() error) (handled bool, err error) {
+// answers without a proof, or another helper on the guest's disk. An agent without the op
+// is asked once per team and image: a guest can only make its own team's path longer.
+func (m *Manager) sshPolicyOp(ctx context.Context, v VM, sock, mode, helperDigest string, config []byte, digest, epoch string, check func() error) (handled bool, err error) {
+	image := [2]string{v.Team, v.Image}
+	if _, old := m.noPolicyOp.Load(image); old {
+		return false, nil
+	}
 	if err := check(); err != nil {
 		return true, err
 	}
 	raw, _, err := agentRaw(ctx, sock, map[string]any{"op": "ssh_policy", "mode": mode,
 		"helper_sha256": helperDigest, "config_b64": base64.StdEncoding.EncodeToString(config)})
 	var ae *agentErr
-	if errors.As(err, &ae) && (ae.code == "helper_mismatch" || strings.HasPrefix(ae.msg, "unknown op")) {
+	if errors.As(err, &ae) && strings.HasPrefix(ae.msg, "unknown op") {
+		m.noPolicyOp.Store(image, true)
+		return false, nil
+	}
+	if errors.As(err, &ae) && ae.code == "helper_mismatch" {
 		return false, nil
 	}
 	if err != nil {
