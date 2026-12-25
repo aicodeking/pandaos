@@ -23,9 +23,9 @@ on:
         type: number
         default: 2
       sides:
-        description: "pandaos, boatdev, both, or ab (base_ref against this ref, lifecycle b, on one runner)"
+        description: "pandaos, boatdev, both, ab (base_ref against this ref, lifecycle b, on one runner), or mem (membench.py: guest memory backings)"
         type: choice
-        options: [both, pandaos, boatdev, ab]
+        options: [both, pandaos, boatdev, ab, mem]
         default: both
       presets:
         description: "boatd presets (bench/boatbench/presets.json), comma-separated: one pandaos job each"
@@ -204,9 +204,9 @@ jobs:
   # Before/after on ONE runner: base and head alternate, each round on a fresh stack
   # (own state, own boatd), so a slow phase of the shared runner hits both sides.
   ab:
-    name: ab ${{ matrix.preset }} (${{ inputs.base_ref }} vs head, one KVM runner)
+    name: ${{ inputs.sides }} ${{ matrix.preset }} (one KVM runner)
     needs: unit
-    if: inputs.sides == 'ab'
+    if: inputs.sides == 'ab' || inputs.sides == 'mem'
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -266,6 +266,7 @@ jobs:
           go-version-file: components/boat/boatd/go.mod
           cache: false
       - name: Base and head in turn (workload b)
+        if: inputs.sides == 'ab'
         env:
           REPEATS: ${{ inputs.repeats }}
           ROUNDS: ${{ inputs.ab_rounds }}
@@ -293,13 +294,30 @@ jobs:
             if [ $((i % 2)) = 1 ]; then one base "$PWD/.base" "$i"; one head "$PWD" "$i"
             else one head "$PWD" "$i"; one base "$PWD/.base" "$i"; fi
           done
+      - name: Guest memory backings (membench.py)
+        if: inputs.sides == 'mem'
+        env:
+          REPEATS: ${{ inputs.repeats }}
+          BENCH_WORK: /mnt/bb-mem
+          BENCH_STATE: /var/lib/bb-mem
+          BOATBENCH_BOATD_OPTIONS: '{"warmSpares": 0}'
+        run: |
+          mkdir -p results
+          lscpu | grep -E 'Model name|^CPU\(s\)' | tee hw.txt; uname -r | tee -a hw.txt; free -m | tee -a hw.txt
+          bench/boatbench/stack.sh up "$OUT"
+          t=$BENCH_STATE/warm/slim@default
+          for _ in $(seq 60); do sudo test -s "$t/mem.ws" && break; sleep 1; done
+          sudo test -s "$t/mem.ws"
+          sudo python3 bench/boatbench/membench.py "$t" "$BENCH_WORK/dl/firecracker" results/membench.json "$REPEATS" | tee results/membench.md
+          cat results/membench.md >>"$GITHUB_STEP_SUMMARY"
+          bench/boatbench/stack.sh down
       - name: Report
-        if: always()
+        if: always() && inputs.sides == 'ab'
         run: python3 bench/boatbench/ab.py --base results/base --head results/head --out results/ab.md | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: boatbench-ab-${{ matrix.preset }}
+          name: boatbench-${{ inputs.sides }}-${{ matrix.preset }}
           path: |
             results/
             hw.txt
@@ -343,7 +361,7 @@ jobs:
   report:
     name: report
     needs: [unit, pandaos, boatdev]
-    if: ${{ always() && needs.unit.result == 'success' && inputs.sides != 'ab' }}
+    if: ${{ always() && needs.unit.result == 'success' && inputs.sides != 'ab' && inputs.sides != 'mem' }}
     permissions:
       contents: read
     runs-on: ubuntu-latest
