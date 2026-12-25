@@ -234,6 +234,9 @@ func (m *Manager) materialize(v VM, src string, withMem, sameTeam bool) (steps s
 		}
 		lap(f)
 	}
+	if withMem {
+		copyWS(src, m.vmDir(v.ID))
+	}
 	err = m.finishDisk(v)
 	lap("grow+chown")
 	return strings.TrimSpace(steps), err
@@ -338,6 +341,9 @@ func (m *Manager) boot(ctx context.Context, v VM, restore bool) (VM, error) {
 func (m *Manager) bootWithSync(ctx context.Context, v VM, restore, syncBefore bool) (VM, error) {
 	var err error
 	t := time.Now()
+	if restore {
+		m.prefetchMem(v)
+	}
 	if syncBefore {
 		v, err = m.resetSSHBoot(v.ID)
 		if err != nil {
@@ -431,16 +437,7 @@ func (m *Manager) initGuest(ctx context.Context, v VM, env map[string]string, id
 		stage(ctx, "reseed", t1)
 	}
 	if err == nil && identity {
-		id := map[string]any{"op": "set_identity", "hostname": v.Name, "ipv4_cidr": v.IP + "/16",
-			"gw": m.cfg.gateway().String(), "mac": v.MAC, "dns": m.cfg.DNS}
-		if !m.cfg.standaloneReady(v) && v.Team != warmTeam {
-			id["defer_ssh_restart"] = true
-		}
-		if v.IPv6 != "" {
-			bits := netip.MustParsePrefix(m.cfg.IPv6Prefix).Bits() // on-link prefix; this VM owns one address
-			id["ipv6_cidr"], id["ipv6_gw"] = fmt.Sprintf("%s/%d", v.IPv6, bits), m.cfg.ipv6Gateway()
-		}
-		_, err = agentCall(ctx, sock, id)
+		_, err = agentCall(ctx, sock, m.identityReq(v))
 	}
 	t2 := stage(ctx, "identity", t1) // reseed included
 	if err == nil && restored {
@@ -464,6 +461,20 @@ func (m *Manager) initGuest(ctx context.Context, v VM, env map[string]string, id
 		log.Printf("%s: %v", v.ID, err)
 	}
 	return m.update(v.ID, "", func(x *VM) { x.AgentReady, x.Error = err == nil, msg })
+}
+
+// identityReq is the set_identity op that makes a guest v.
+func (m *Manager) identityReq(v VM) map[string]any {
+	id := map[string]any{"op": "set_identity", "hostname": v.Name, "ipv4_cidr": v.IP + "/16",
+		"gw": m.cfg.gateway().String(), "mac": v.MAC, "dns": m.cfg.DNS}
+	if !m.cfg.standaloneReady(v) && v.Team != warmTeam {
+		id["defer_ssh_restart"] = true
+	}
+	if v.IPv6 != "" {
+		bits := netip.MustParsePrefix(m.cfg.IPv6Prefix).Bits() // on-link prefix; this VM owns one address
+		id["ipv6_cidr"], id["ipv6_gw"] = fmt.Sprintf("%s/%d", v.IPv6, bits), m.cfg.ipv6Gateway()
+	}
+	return id
 }
 
 // reseed mixes 64 fresh host bytes into the guest CRNG before set_identity
@@ -795,6 +806,9 @@ func (m *Manager) forkOpts(ctx context.Context, id, name, team string, labels ma
 	}
 	t1 := stage(ctx, "alloc", t0)
 	withMem, err := m.freeze(ctx, p, m.root(c.ID), reprovisionSSH)
+	if withMem {
+		copyWS(m.vmDir(p.ID), m.vmDir(c.ID))
+	}
 	unlockP()
 	t2 := stage(ctx, "freeze", t1)
 	if err == nil {

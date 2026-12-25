@@ -91,6 +91,7 @@ type Manager struct {
 	persist     map[string]*vmPersist                            // per-VM vm.json write ordering (store.go)
 	saveRelease func(path string, v any, mode os.FileMode) error // fsynced write of an authorization; nil = writeJSONAtomic. A test hook
 	removeFile  func(path string) error                          // removes a discarded memory file; nil = os.Remove. A test hook
+	prefetchFn  func(*os.File, []pageRange)                      // reads a working set ahead; nil = readAhead. A test hook
 	freezeGate  func(parentID string)                            // runs just before a fork freezes its parent, under the parent lock. A test hook
 
 	dio dumpIO // dumps capped while VMs boot (writeback.go)

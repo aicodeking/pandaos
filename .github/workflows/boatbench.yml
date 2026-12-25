@@ -272,6 +272,7 @@ jobs:
           BOATBENCH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           lscpu | grep -E 'Model name|^CPU\(s\)' | tee hw.txt; free -m | tee -a hw.txt
+          command -v conntrack || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq conntrack >/dev/null  # as on a real host
           mkdir -p results/base results/head
           { git -C .base rev-parse HEAD; git rev-parse HEAD; } | tee results/commits.txt
           one() { # side source-tree round

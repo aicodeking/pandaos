@@ -156,6 +156,7 @@ func replaceMem(stage, mem string) error {
 func (m *Manager) mergeDiff(v VM, diff, dst string, diffSynced bool) error {
 	base := filepath.Join(m.root(v.ID), memFile)
 	if !exists(base) {
+		saveWS(m.vmDir(v.ID), nil) // of an earlier boot; and what was just dumped is in the page cache
 		if err := os.Rename(diff, dst); err != nil {
 			return err
 		}
@@ -187,6 +188,9 @@ func (m *Manager) mergeDiff(v VM, diff, dst string, diffSynced bool) error {
 	}
 	t2 := time.Now()
 	err := m.copyExtents(diff, dst)
+	if err == nil { // both files are clean here: SEEK_DATA is cheap
+		saveWS(m.vmDir(v.ID), append(touchedRanges(base), fileRanges(diff)...))
+	}
 	log.Printf("%s: merge reflink=%dms flush=%dms copy=%dms", v.ID, t1.Sub(t0).Milliseconds(), t2.Sub(t1).Milliseconds(), time.Since(t2).Milliseconds())
 	return err
 }
@@ -653,6 +657,9 @@ func (m *Manager) createSnapshotOpts(ctx context.Context, vmID, name string, pen
 	}
 	dir := m.snapDir(s.ID)
 	s.HasMem, err = m.freeze(ctx, v, dir, reprovisionSSH)
+	if s.HasMem {
+		copyWS(m.vmDir(v.ID), dir)
+	}
 	s.Unsynced = s.HasMem
 	if err == nil {
 		// No fsync here: 3-4 s behind a dump in writeback. syncSaved persists it.

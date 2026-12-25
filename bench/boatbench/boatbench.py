@@ -277,6 +277,9 @@ class Repeat:
                 self.snaps.remove(ref)
                 self.rec["errors"].pop(f"cleanup_snapshot:{ref}", None)
             except Exception as e:
+                if getattr(e, "status", None) == 404:  # went with its VM, deleted above
+                    self.snaps.remove(ref)
+                    continue
                 self.rec["errors"][f"cleanup_snapshot:{ref}"] = f"{type(e).__name__}: {e}"
                 log(f"delete snapshot {ref}: {e}")
 
