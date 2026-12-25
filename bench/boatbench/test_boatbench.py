@@ -714,7 +714,7 @@ class Presets(unittest.TestCase):
         self.assertEqual(presets["untrusted"], nix)
         self.assertEqual(presets["untrusted"]["memOvercommit"], 1)
         self.assertEqual(presets["trusted"], {})
-        self.assertEqual(presets["trusted-warm"], {"warmPool": True})
+        self.assertEqual(presets["trusted-warm"], {"warmPool": True, "warmSpares": 1})
 
     def test_cache_type_from_options_then_boatd(self):
         self.assertTrue(boatbench.fc_cache_type('{"diskCache": "Writeback"}').startswith("Writeback"))

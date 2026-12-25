@@ -39,6 +39,10 @@ on:
         description: "sides=ab: the commit or branch to compare this ref with"
         type: string
         default: "main"
+      guest_base_ref:
+        description: "sides=ab or mem: build the base side's guest image from this ref (empty: both sides use this ref's image)"
+        type: string
+        default: ""
       ab_rounds:
         description: "sides=ab: base/head rounds, `repeats` fresh VMs per side each"
         type: number
@@ -225,6 +229,11 @@ jobs:
         with:
           ref: ${{ inputs.base_ref }}
           path: .base
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: inputs.guest_base_ref != ''
+        with:
+          ref: ${{ inputs.guest_base_ref }}
+          path: .guest-base
       - name: Free disk space, docker on /mnt
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -256,6 +265,14 @@ jobs:
         run: |
           components/boat/guest/build.sh kernel
           components/boat/guest/build.sh rootfs slim
+      - name: Build the base side's slim guest image (guest_base_ref)
+        if: inputs.guest_base_ref != ''
+        run: |
+          sudo mkdir -p /mnt/guest-base && sudo chown "$(id -u):$(id -g)" /mnt/guest-base
+          export OUT=/mnt/guest-base COMPRESS=0
+          .guest-base/components/boat/guest/build.sh kernel
+          .guest-base/components/boat/guest/build.sh rootfs slim
+          echo "GUEST_BASE=$OUT" >>"$GITHUB_ENV"
       - name: Unpack guest image
         run: |
           [ -f "$OUT/rootfs-slim.ext4" ] || zstd -q -d -f "$OUT/rootfs-slim.ext4.zst"
@@ -278,8 +295,9 @@ jobs:
           { git -C .base rev-parse HEAD; git rev-parse HEAD; } | tee results/commits.txt
           one() { # side source-tree round
             export BENCH_WORK=/mnt/bb-$1 BENCH_STATE=/var/lib/bb-$1
-            local rc=0
-            "$2/bench/boatbench/stack.sh" up "$OUT" || rc=$?
+            local rc=0 guest=$OUT
+            [ "$1" = head ] || guest=${GUEST_BASE:-$OUT}
+            "$2/bench/boatbench/stack.sh" up "$guest" || rc=$?
             if [ "$rc" = 0 ]; then
               (set -a; . "$BENCH_WORK/env"; set +a
                python3 bench/boatbench/boatbench.py run --driver pandaos --repeats "$REPEATS" --only b --out "results/$1") || rc=$?
@@ -302,15 +320,19 @@ jobs:
           BENCH_STATE: /var/lib/bb-mem
           BOATBENCH_BOATD_OPTIONS: '{"warmSpares": 0}'
         run: |
+          set -o pipefail
           mkdir -p results
           lscpu | grep -E 'Model name|^CPU\(s\)' | tee hw.txt; uname -r | tee -a hw.txt; free -m | tee -a hw.txt
-          bench/boatbench/stack.sh up "$OUT"
-          t=$BENCH_STATE/warm/slim@default
-          for _ in $(seq 60); do sudo test -s "$t/mem.ws" && break; sleep 1; done
-          sudo test -s "$t/mem.ws"
-          sudo python3 bench/boatbench/membench.py "$t" "$BENCH_WORK/dl/firecracker" results/membench.json "$REPEATS" | tee results/membench.md
-          cat results/membench.md >>"$GITHUB_STEP_SUMMARY"
-          bench/boatbench/stack.sh down
+          for guest in "$OUT" ${GUEST_BASE:+"$GUEST_BASE"}; do
+            name=membench-$(basename "$guest") # membench-guest-out: this ref's image
+            bench/boatbench/stack.sh up "$guest"
+            t=$BENCH_STATE/warm/slim@default
+            for _ in $(seq 60); do sudo test -s "$t/mem.ws" && break; sleep 1; done
+            sudo test -s "$t/mem.ws"
+            { echo "### $name"; sudo python3 bench/boatbench/membench.py "$t" "$BENCH_WORK/dl/firecracker" "results/$name.json" "$REPEATS"; } | tee "results/$name.md"
+            cat "results/$name.md" >>"$GITHUB_STEP_SUMMARY"
+            bench/boatbench/stack.sh down
+          done
       - name: Report
         if: always() && inputs.sides == 'ab'
         run: python3 bench/boatbench/ab.py --base results/base --head results/head --out results/ab.md | tee -a "$GITHUB_STEP_SUMMARY"
