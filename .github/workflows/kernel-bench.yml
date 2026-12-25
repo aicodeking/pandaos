@@ -107,7 +107,11 @@ jobs:
         run: cd components/boat/guest/kernel && python3 check-config.py "$OUT/vmlinux.config" docker.config trim.config
 
   boot:
-    name: cold create A/B + boot timeline
+    name: cold create A/B + boot timeline (runner ${{ matrix.runner }})
+    strategy: # two machines: the ratio depends on the CPU
+      fail-fast: false
+      matrix:
+        runner: [1, 2]
     needs: guest
     permissions:
       contents: read
@@ -170,6 +174,17 @@ jobs:
           diff /mnt/base/vmlinux.config /mnt/head/vmlinux.config >out/boot/config.diff || true
           lscpu >out/boot/host.txt; uname -a >>out/boot/host.txt; free -m >>out/boot/host.txt
           cat out/boot/report.md >>"$GITHUB_STEP_SUMMARY"
+      - name: set_identity with its steps side by side, against head
+        if: contains(github.event.head_commit.message, '[parab]')
+        run: |
+          . "$BENCH_WORK/env"
+          cp --sparse=always -r /mnt/head /mnt/guest-out/par && sudo mkdir -p /mnt/r
+          sudo mount -o loop /mnt/guest-out/par/rootfs-slim.ext4 /mnt/r
+          sudo patch /mnt/r/usr/local/lib/boat/boat-agent.py bench/kernel/parallel-identity.patch
+          sudo chroot /mnt/r python3 -I -c 'import py_compile as c; d = "/usr/local/lib/boat/"; c.compile(d + "boat-agent.py", d + "boat-agent.pyc", doraise=True, invalidation_mode=c.PycInvalidationMode.CHECKED_HASH)'
+          sudo umount /mnt/r
+          sudo bench/kernel/install-images.sh "$BENCH_STATE" par=/mnt/guest-out/par
+          python3 bench/kernel/boot.py --images head,par --idle-samples 0 --out out/boot/parallel
       - name: First exec after create, restore, fork and fresh boot finds a guest that is up
         if: success() || failure()
         run: |
@@ -181,7 +196,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: boot
+          name: boot-${{ matrix.runner }}
           path: out/boot
           if-no-files-found: ignore
 

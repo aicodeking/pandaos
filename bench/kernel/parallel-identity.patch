@@ -1,0 +1,45 @@
+diff --git a/components/boat/guest/agent/boat-agent.py b/components/boat/guest/agent/boat-agent.py
+index e3fb8d4..7f81d6f 100644
+--- a/components/boat/guest/agent/boat-agent.py
++++ b/components/boat/guest/agent/boat-agent.py
+@@ -623,10 +623,12 @@ def regenerate_host_keys(ssh_dir):
+     # Stage every pair before publishing anything, preserving old keys on keygen failure.
+     with tempfile.TemporaryDirectory(prefix=".boat-host-keys-", dir=ssh_dir) as staging:
+         names = []
++        gens = [subprocess.Popen(["ssh-keygen", "-q", "-t", t, "-N", "", "-f", os.path.join(staging, "ssh_host_%s_key" % t)])
++                for t in HOST_KEY_TYPES]
++        if any([g.wait(60) for g in gens]):
++            raise OpError("ssh-keygen failed")
+         for key_type in HOST_KEY_TYPES:
+             name = "ssh_host_%s_key" % key_type
+-            run(["ssh-keygen", "-q", "-t", key_type, "-N", "",
+-                 "-f", os.path.join(staging, name)])
+             for suffix, mode in (("", 0o600), (".pub", 0o644)):
+                 staged = os.path.join(staging, name + suffix)
+                 with open(staged, "rb") as stream:
+@@ -747,13 +749,24 @@ def op_set_identity(req, send):
+     defer_ssh = req.get("defer_ssh_restart") is True or req.get("skip_ssh_restart") is True
+     take_reseed(req)
+     t0 = time.monotonic()
+-    apply_network(ident)
++    failed = []
++
++    def network():
++        try:
++            apply_network(ident)
++        except Exception as e:
++            failed.append(e)
++    net = threading.Thread(target=network)
++    net.start()
+     t1 = time.monotonic()
+     if defer_ssh:
+         regenerate_secrets(defer_ssh_restart=True)
+     else:
+         regenerate_secrets()
+     t2 = time.monotonic()
++    net.join()
++    if failed:
++        raise failed[0]
+     os.makedirs(os.path.dirname(IDENTITY_FILE), exist_ok=True)
+     write_atomic(IDENTITY_FILE, json.dumps(ident), 0o600)
+     send({"ok": True, "ms": {"network": round((t1 - t0) * 1000), "secrets": round((t2 - t1) * 1000)}})
