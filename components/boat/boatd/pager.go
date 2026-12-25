@@ -91,9 +91,22 @@ func (m *Manager) watchPager(id string, vmm int, done <-chan struct{}) {
 		return
 	}
 	if m.procs.Alive(vmm, id) {
-		log.Printf("%s: the pager died; killing firecracker pid %d, which cannot run without it", id, vmm)
+		log.Printf("%s: the pager died; killing firecracker pid %d, which cannot run without it; its log ends: %q", id, vmm, tailOf(filepath.Join(m.vmDir(id), "firecracker.log"), 600))
 		m.procs.Kill(vmm)
 	}
+}
+
+func tailOf(path string, n int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return err.Error()
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err == nil {
+		f.Seek(max(st.Size()-n, 0), io.SeekStart)
+	}
+	b, _ := io.ReadAll(io.LimitReader(f, n))
+	return string(b)
 }
 
 // adoptPager takes over the pager of the live VMM vmm after a boatd restart. false: the

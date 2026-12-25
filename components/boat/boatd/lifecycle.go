@@ -441,6 +441,16 @@ func (m *Manager) initGuest(ctx context.Context, v VM, env map[string]string, id
 	// The guest is untrusted and may answer health, then hang on the next op.
 	ctx, cancel := context.WithTimeout(ctx, guestInitFactor*time.Duration(m.cfg.BootTimeoutS)*time.Second)
 	defer cancel()
+	m.mu.Lock()
+	done := m.dones[v.ID]
+	m.mu.Unlock()
+	go func() { // a dead VMM's guest never answers: do not wait out the boot timeout
+		select {
+		case <-done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	sock := filepath.Join(m.root(v.ID), vsockUDS)
 	t0 := time.Now()
 	err := waitAgent(ctx, sock, time.Duration(m.cfg.BootTimeoutS)*time.Second)

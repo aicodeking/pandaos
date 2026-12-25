@@ -320,3 +320,30 @@ func TestExitDuringUnpauseIsNoticed(t *testing.T) {
 	h.Kill(v.PID)
 	eventually(t, "exit noticed", func() bool { x, _ := m2.get(v.ID); return x.State == Stopped })
 }
+
+// A VMM that dies while its guest is awaited ends the wait: not the whole boot timeout.
+func TestDeadVMMEndsTheWaitForItsAgent(t *testing.T) {
+	m, h := newTestManager(t, func(c *Config) { c.BootTimeoutS = 600 })
+	h.mu.Lock()
+	h.hangOps = map[string]bool{"health": true}
+	h.mu.Unlock()
+	created := make(chan VM, 1)
+	go func() {
+		v, _ := m.Create(context.Background(), CreateReq{Team: "t"})
+		created <- v
+	}()
+	var v VM
+	eventually(t, "the VMM to run", func() bool {
+		for _, v = range m.list("t") {
+			return v.State == Running
+		}
+		return false
+	})
+	h.Kill(v.PID)
+	select {
+	case <-created:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the create still waits for a dead VMM")
+	}
+	eventually(t, "the exit to be recorded", func() bool { x, _ := m.get(v.ID); return x.State == Stopped })
+}

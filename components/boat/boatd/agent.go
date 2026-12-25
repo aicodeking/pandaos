@@ -397,7 +397,8 @@ func waitAgent(ctx context.Context, sock string, d time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
 	bo := newPollBackoff(time.Millisecond, 20*time.Millisecond)
-	for try, t0 := 1, time.Now(); ; try++ {
+	t0 := time.Now()
+	for try := 1; ; try++ {
 		c, cc := context.WithTimeout(ctx, 2*time.Second)
 		_, err := agentCall(c, sock, map[string]string{"op": "health"})
 		cc()
@@ -411,7 +412,7 @@ func waitAgent(ctx context.Context, sock string, d time.Duration) error {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return fmt.Errorf("guest agent not ready after %s: %w", d, err)
+			return fmt.Errorf("guest agent not ready after %s: %w", time.Since(t0).Round(time.Millisecond), err)
 		case <-timer.C:
 		}
 	}

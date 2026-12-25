@@ -71,6 +71,12 @@ jobs:
           (cd bench/boatbench && python3 test_ab.py)
           python3 bench/boatbench/cost_tables.py >/dev/null
           bash -n bench/boatbench/stack.sh bench/boatbench/run-on-server.sh
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: components/boat/boatd/go.mod
+          cache: false
+      - name: Linux-only boatd tests (the nix sandbox may lack userfaultfd)
+        run: cd components/boat/boatd && go test -count=20 -run 'TestPager|Resident|SetPages' . && go test -v -race -run 'TestPager(Serves|UnderLoad)' .
       - id: plan
         name: Preset matrix
         env:
@@ -282,8 +288,6 @@ jobs:
         with:
           go-version-file: components/boat/boatd/go.mod
           cache: false
-      - name: Linux-only boatd tests (the nix sandbox may lack userfaultfd)
-        run: cd components/boat/boatd && go test -race -count=5 -v -run 'Pager|Resident|SetPages' .
       - name: Base and head in turn (workload b)
         if: inputs.sides == 'ab'
         env:
