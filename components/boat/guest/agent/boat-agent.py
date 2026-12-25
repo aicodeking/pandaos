@@ -665,6 +665,11 @@ def regenerate_secrets(defer_ssh_restart=False):
     regenerate_host_keys("/etc/ssh")
     if defer_ssh_restart is True:
         return
+    # sshd starts after boat-booted.service has made this file (ssh.service.d/boat.conf). Not
+    # there yet: sshd has read no key and will read the new ones, and systemctl would wait for
+    # a busy PID 1. Look only now, with the keys on disk: a boot that ends in between restarts.
+    if not _booted.is_set() and not os.path.exists(BOOTED_FILE):
+        return
     # Never queue an async `--no-block` restart: boatd runs boat-ssh-authorize
     # install immediately after set_identity replies, and an overlapping async
     # restart job can kill sshd mid-verification. Restart synchronously when

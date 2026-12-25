@@ -1236,6 +1236,47 @@ class BootGateTest(unittest.TestCase):
         self.assertEqual(json.loads(self.replies.readline())["exit"], 0)
         self.assertTrue(os.path.exists(made))
 
+    def new_keys(self, after_keys=lambda: None):
+        """regenerate_secrets() with real host keys in a temp dir and a fake systemctl: its calls."""
+        ssh, calls, real_keys, real_run = os.path.join(self.tmp.name, "ssh"), [], agent.regenerate_host_keys, agent.run
+        os.makedirs(ssh, exist_ok=True)
+
+        def fake_run(argv, check=True):
+            if argv[0] != "systemctl":
+                return real_run(argv, check=check)
+            calls.append(argv[1])
+            # The keys are on disk before anyone asks about sshd.
+            self.assertTrue(os.path.exists(os.path.join(ssh, "ssh_host_ed25519_key")))
+            return mock.Mock(returncode=0)
+
+        def keys(_dir):
+            real_keys(ssh)
+            after_keys()
+
+        with mock.patch.object(agent, "write_atomic"), mock.patch.object(agent, "run", side_effect=fake_run), \
+             mock.patch.object(agent, "regenerate_host_keys", side_effect=keys):
+            agent.regenerate_secrets()
+        with open(os.path.join(ssh, "ssh_host_ed25519_key.pub")) as f:
+            return calls, f.read()
+
+    def test_new_host_keys_need_no_systemctl_before_sshd_may_start(self):
+        calls, first = self.new_keys()
+        self.assertEqual(calls, [])
+        calls, second = self.new_keys()
+        self.assertEqual(calls, [])
+        self.assertNotEqual(first, second)
+
+    def test_boot_that_ends_while_keys_are_written_still_restarts_sshd(self):
+        calls, _ = self.new_keys(after_keys=lambda: open(self.flag, "w").close())
+        self.assertEqual(calls, ["is-active", "restart"])
+
+    def test_booted_guest_restarts_sshd_with_or_without_the_flag_file(self):
+        open(self.flag, "w").close()  # an agent restarted in a booted guest: not remembered yet
+        self.assertEqual(self.new_keys()[0], ["is-active", "restart"])
+        os.unlink(self.flag)
+        agent._booted.set()  # remembered, as after a memory restore or fork
+        self.assertEqual(self.new_keys()[0], ["is-active", "restart"])
+
     def test_only_ops_that_need_no_booted_guest_are_early(self):
         self.assertLessEqual(agent.EARLY_OPS, set(agent.OPS))
         for op in ("exec", "exec_attach", "cmd_start", "put_file", "get_file", "file_list", "file_delete", "desktop"):
