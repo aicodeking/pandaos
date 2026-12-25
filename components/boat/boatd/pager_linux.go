@@ -382,6 +382,7 @@ func (p *pager) serve(vmmFD int, ws []pageRange) error {
 	go p.populate(ws)
 	for {
 		if gone, err := waitReadable(p.uffd, vmmFD); gone || err != nil {
+			log.Printf("%s served %d faults in all", pagerSays, p.served.Load())
 			return err
 		}
 		faults, err := p.drain()
@@ -410,7 +411,9 @@ func (p *pager) populate(ws []pageRange) {
 		go func() {
 			defer copiers.Done()
 			for c := range chunks {
-				p.populateChunk(c.r, c.at, c.length)
+				if _, e := p.fill(c.r, c.at, c.length, true); e != 0 && !harmless(e) {
+					p.die(fmt.Errorf("working set: %w", e))
+				}
 			}
 		}()
 	}
@@ -425,19 +428,6 @@ func (p *pager) populate(ws []pageRange) {
 	}
 	close(chunks)
 	copiers.Wait()
-}
-
-func (p *pager) populateChunk(r guestRegion, at, length uint64) {
-	e := p.fill(r, at, length)
-	if e == syscall.EEXIST { // a fault was faster for some of it
-		for end := at + length; at < end && length > p.page; at += p.page {
-			p.populateChunk(r, at, p.page)
-		}
-		return
-	}
-	if e != 0 && !harmless(e) {
-		p.die(fmt.Errorf("working set: %w", e))
-	}
 }
 
 // harmless: the page is there already, or the VMM is exiting or unmapped it.
@@ -490,13 +480,9 @@ func (p *pager) remove(start, end uint64) {
 	}
 }
 
-func (p *pager) anyRemoved(off, length uint64) bool {
-	for i := off / p.page; i < (off+length)/p.page; i++ {
-		if p.removed[i/64]&(1<<(i%64)) != 0 {
-			return true
-		}
-	}
-	return false
+func (p *pager) isRemoved(off uint64) bool {
+	i := off / p.page
+	return p.removed[i/64]&(1<<(i%64)) != 0
 }
 
 func (p *pager) fault(addr uint64) {
@@ -511,60 +497,63 @@ func (p *pager) serveFault(addr uint64) syscall.Errno {
 		if addr < r.Base || addr-r.Base >= r.Size {
 			continue
 		}
-		at := (addr - r.Base) / p.cluster * p.cluster
-		if p.fill(r, at, min(p.cluster, r.Size-at)) == 0 {
+		// Forward from the fault to the end of its cluster, or to the first page that is there.
+		at := (addr - r.Base) / p.page * p.page
+		n, e := p.fill(r, at, min(at/p.cluster*p.cluster+p.cluster, r.Size)-at, false)
+		switch {
+		case n > 0 && e == syscall.EEXIST:
 			return 0
+		case e == syscall.EEXIST: // a copy was faster: its wake may have been too early
+			_, e = p.ioctl(uffdioWake, r.Base+at, p.page)
 		}
-		at = (addr - r.Base) / p.page * p.page // some neighbour is there already
-		if e := p.fill(r, at, p.page); e != syscall.EEXIST {
-			return e
-		}
-		return p.ioctl(uffdioWake, r.Base+at, p.page)
+		return e
 	}
 	return syscall.EFAULT
 }
 
 // fill gives length bytes at offset at of r their content: the file's, or zeros once the
-// guest gave them back.
-func (p *pager) fill(r guestRegion, at, length uint64) syscall.Errno {
-	for end := at + length; at < end; {
-		src := p.mem.run(r.Offset+at, end-at)
-		if e := p.fillFrom(r, at, src); e != 0 {
-			return e
+// guest gave them back. It passes over pages that are there already, or stops at the first.
+// n: how far it came.
+func (p *pager) fill(r guestRegion, at, length uint64, pass bool) (n uint64, e syscall.Errno) {
+	for n < length {
+		src := p.mem.run(r.Offset+at+n, length-n)
+		// Reads the pages from the disk before mu is taken. An error shows again in the copy.
+		syscall.Syscall(syscall.SYS_MADVISE, uintptr(unsafe.Pointer(&src[0])), uintptr(len(src)), madvPopulateRead)
+		for done := uint64(0); done < uint64(len(src)); {
+			got, e := p.tryFill(r, at+n, src[done:])
+			done, n = done+got, n+got
+			switch {
+			case e == syscall.EAGAIN && got == 0:
+				time.Sleep(pagerRetry) // a remove is unread: serve reads it, and what to fill with is decided anew
+			case e == syscall.EEXIST && pass:
+				done, n = done+p.page, n+p.page
+			case e != 0 && e != syscall.EAGAIN: // EAGAIN after some pages: the next one says why
+				return n, e
+			}
 		}
-		at += uint64(len(src))
 	}
-	return 0
+	return n, 0
 }
 
-func (p *pager) fillFrom(r guestRegion, at uint64, src []byte) syscall.Errno {
-	length := uint64(len(src))
-	// Reads the pages from the disk before mu is taken. An error shows again in the copy.
-	syscall.Syscall(syscall.SYS_MADVISE, uintptr(unsafe.Pointer(&src[0])), uintptr(length), madvPopulateRead)
-	for {
-		e := p.tryFill(r, at, length, src)
-		if e != syscall.EAGAIN {
-			return e
-		}
-		time.Sleep(pagerRetry) // a remove is unread: serve reads it, and what to fill with is decided anew
-	}
-}
-
-func (p *pager) tryFill(r guestRegion, at, length uint64, src []byte) syscall.Errno {
+// tryFill fills the start of src's pages: as many as were all given back, or all were not.
+func (p *pager) tryFill(r guestRegion, at uint64, src []byte) (uint64, syscall.Errno) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	switch {
-	case !p.anyRemoved(r.Offset+at, length):
-		return p.ioctl(uffdioCopy, r.Base+at, uint64(uintptr(unsafe.Pointer(&src[0]))), length)
-	case length > p.page:
-		return syscall.EEXIST // page by page
+	n, removed := p.page, p.isRemoved(r.Offset+at)
+	for n < uint64(len(src)) && p.isRemoved(r.Offset+at+n) == removed {
+		n += p.page
 	}
-	return p.ioctl(uffdioZeropage, r.Base+at, length)
+	if removed {
+		return p.ioctl(uffdioZeropage, r.Base+at, n)
+	}
+	return p.ioctl(uffdioCopy, r.Base+at, uint64(uintptr(unsafe.Pointer(&src[0]))), n)
 }
 
-func (p *pager) ioctl(op uintptr, fields ...uint64) syscall.Errno {
+// ioctl returns how many bytes a copy or zeropage filled: with EAGAIN maybe some.
+func (p *pager) ioctl(op uintptr, fields ...uint64) (uint64, syscall.Errno) {
 	var arg [5]uint64 // the longest: struct uffdio_copy
 	copy(arg[:], fields)
 	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(p.uffd), op, uintptr(unsafe.Pointer(&arg[0])))
-	return e
+	filled := int64(arg[3]) + int64(arg[4]) // the last field of a zeropage or of a copy, whose mode (arg[3]) is 0
+	return uint64(max(filled, 0)), e
 }
