@@ -154,6 +154,13 @@ jobs:
         run: |
           bench/boatbench/stack.sh up /mnt/head
           sudo bench/kernel/install-images.sh "$BENCH_STATE" base=/mnt/base head=/mnt/head
+      - name: Disk throughput A/B with an A/A control
+        if: contains(github.event.head_commit.message, '[diskab]')
+        run: |
+          . "$BENCH_WORK/env"
+          sudo bench/kernel/install-images.sh "$BENCH_STATE" base2=/mnt/base
+          set -o pipefail
+          python3 bench/kernel/disk.py --out out/boot/disk.json | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Cold create A/B, boot timelines
         env:
           SAMPLES: ${{ inputs.samples || 20 }}

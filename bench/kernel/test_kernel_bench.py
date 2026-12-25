@@ -5,6 +5,7 @@ import os
 import unittest
 
 import boot
+import disk
 import hostab
 from boatd import pct
 
@@ -24,6 +25,13 @@ class KernelBench(unittest.TestCase):
     def test_pct(self):
         self.assertEqual([pct(range(1, 101), p) for p in (50, 95, 99)], [50, 95, 99])
         self.assertEqual(pct([7], 99), 7)
+
+    def test_disk_ratio_is_within_a_round(self):
+        rows = [{"set": s, "round": n, "image": im, "write": f * (100 + 50 * n + s), "read": 7.0}
+                for s in range(4) for n in range(5) for im, f in (("base", 1), ("base2", 1), ("head", .9))]
+        got = {(c["image"], c["metric"]): (c["n"], c["ratio"], c["ci"]) for c in disk.compare(rows, ["base", "base2", "head"])}
+        self.assertEqual(got["head", "write"], (20, 0.9, [0.9, 0.9]))
+        self.assertEqual(got["base2", "write"], (20, 1.0, [1.0, 1.0]))
 
     def test_initcalls_and_gaps(self):
         log = ("[    0.100000] calling  acpi_init+0x0/0x3a0 @ 1\n"
