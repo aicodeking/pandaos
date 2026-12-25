@@ -88,7 +88,7 @@ jobs:
           go-version-file: components/boat/boatd/go.mod
           cache: false
       - name: Linux-only boatd tests (the nix sandbox may lack userfaultfd)
-        run: cd components/boat/boatd && go test -count=20 -run 'TestPager|Hot|Resident|SetPages' . && go test -v -race -run 'TestPager(Serves|UnderLoad)' .
+        run: cd components/boat/boatd && go test -count=20 -timeout 5m -run 'TestPager|Hot|Resident|SetPages' . && go test -v -race -timeout 2m -run 'TestPager(Serves|UnderLoad)' .
       - name: The pager's jail (needs root)
         run: |
           cd components/boat/boatd

@@ -80,7 +80,12 @@ func TestPagerServesARealGuest(t *testing.T) {
 	if _, _, err := c.WriteMsgUnix(layout, syscall.UnixRights(uffd), nil); err != nil {
 		t.Fatal(err)
 	}
-	got, regions, err := acceptVMM(int(lf.Fd()), int(vmmFD), os.Getuid())
+	defer lf.Close()
+	listener, err := syscall.Dup(int(lf.Fd())) // acceptVMM closes it: lf's finalizer would close whoever has that number then
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, regions, err := acceptVMM(listener, int(vmmFD), os.Getuid())
 	if err != nil {
 		t.Fatal(err)
 	}
