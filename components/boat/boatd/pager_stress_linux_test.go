@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,11 +19,10 @@ import (
 
 // TestPagerProcess is not a test: TestPagerUnderLoad runs it as the pager process.
 func TestPagerProcess(t *testing.T) {
-	args := os.Getenv("BOAT_TEST_PAGER")
-	if args == "" {
+	if os.Getenv("BOAT_TEST_PAGER") == "" {
 		t.Skip("run by TestPagerUnderLoad")
 	}
-	if err := runPager(strings.Fields(args)); err != nil {
+	if err := servePager(os.Getuid(), pagerCluster); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -71,9 +69,13 @@ func TestPagerUnderLoad(t *testing.T) {
 	stdin, _ := packRanges(firstPages(ws, 32<<20), nil)
 	var out strings.Builder
 	pager := exec.Command(os.Args[0], "-test.run=^TestPagerProcess$", "-test.v")
-	pager.Env = []string{"BOAT_TEST_PAGER=vm-a " + strconv.Itoa(vmm.Process.Pid) + " " + strconv.Itoa(os.Getuid()), "GOMAXPROCS=4", "GOMEMLIMIT=16MiB"}
+	pager.Env = []string{"BOAT_TEST_PAGER=1", "GOMAXPROCS=4", "GOMEMLIMIT=16MiB"}
 	pager.Stdin, pager.Stdout, pager.Stderr = strings.NewReader(string(stdin)), &out, &out
-	pager.ExtraFiles = []*os.File{lf, f, faults}
+	life, _, e := syscall.Syscall(sysPidfdOpen, uintptr(vmm.Process.Pid), 0, 0)
+	if e != 0 {
+		t.Skipf("pidfd_open: %v", e)
+	}
+	pager.ExtraFiles = []*os.File{lf, f, faults, os.NewFile(life, "vmm")}
 	if err := pager.Start(); err != nil {
 		t.Fatal(err)
 	}

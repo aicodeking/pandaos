@@ -213,6 +213,13 @@ func TestPagerReadsTheLayers(t *testing.T) {
 		t.Fatalf("the layers differ from the file, or were not read (%d runs)", runs)
 	}
 	p := &pager{mem: source(func([]*memLayer) {})}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.mem.files[0], err = mapMemFile(f); err != nil { // the kernel cannot read a heap slice again
+		t.Fatal(err)
+	}
 	if p.giveBack(); len(p.mem.files) != 1 {
 		t.Fatal("kept the layers")
 	}

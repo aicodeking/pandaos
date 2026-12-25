@@ -141,16 +141,13 @@ type guestRegion struct {
 	Offset uint64 `json:"offset"`
 }
 
-// runPager is the pager process: fd 3 listens, fd 4 is the memory file, fd 5 logs the
-// faults, fd 6 is the VMM's pidfd, fds from 7 are the layers, stdin has packRanges.
+// runPager is the pager process.
 // args: VM ID (so that its cmdline names the VM, see Alive), an empty dir to live in,
 // uid, gid, bytes to copy around a fault.
 func runPager(args []string) error {
 	if len(args) != 5 {
 		return errors.New("usage: boatd " + pagerArg + " VM DIR UID GID CLUSTER")
 	}
-	t0 := time.Now()
-	const vmmFD = 6
 	uid, err1 := strconv.Atoi(args[2])
 	gid, err2 := strconv.Atoi(args[3])
 	cluster, err3 := strconv.Atoi(args[4])
@@ -160,6 +157,14 @@ func runPager(args []string) error {
 	if err := lockUp(args[1], uid, gid); err != nil {
 		return fmt.Errorf("locking up: %w", err)
 	}
+	return servePager(uid, uint64(cluster))
+}
+
+// servePager serves the VMM of uid: fd 3 listens, fd 4 is the memory file, fd 5 logs the
+// faults, fd 6 is the VMM's pidfd, fds from 7 are the layers, stdin has packRanges.
+func servePager(uid int, cluster uint64) error {
+	t0 := time.Now()
+	const vmmFD = 6
 	in, err := io.ReadAll(io.LimitReader(os.Stdin, wsMaxFile))
 	if err != nil {
 		return err
@@ -188,7 +193,7 @@ func runPager(args []string) error {
 		return err
 	}
 	p.log, p.setup, p.settle = os.NewFile(5, pagerLog), setup, pagerSettle
-	p.cluster = max(uint64(cluster)/p.page, 1) * p.page
+	p.cluster = max(cluster/p.page, 1) * p.page
 	return p.serve(vmmFD, ws)
 }
 
