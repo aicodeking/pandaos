@@ -43,7 +43,11 @@ func (m *Manager) startPager(v VM, root string, uid, gid, vmm int) bool {
 	if !m.cfg.UffdRestore || len(ws) == 0 && !record { // the file mapping's faults are cheaper
 		return false
 	}
-	pid, err := m.procs.StartPager(v, root, ws, uid, gid, vmm)
+	var pid int
+	var err error
+	m.withHotLayers(filepath.Join(root, memFile), func(layers []*memLayer) {
+		pid, err = m.procs.StartPager(v, root, ws, layers, uid, gid, vmm)
+	})
 	if err == nil {
 		err = os.WriteFile(filepath.Join(m.vmDir(v.ID), pagerPID), []byte(strconv.Itoa(pid)), 0o600)
 		if err != nil {

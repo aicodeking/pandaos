@@ -25,28 +25,30 @@ import (
 // guest agent on root/v.sock whose filesystem is a JSON map stored in the
 // VM's rootfs.ext4, so reflink copies (fork, snapshots) are really exercised.
 type fakeHost struct {
-	mu         sync.Mutex
-	next       int
-	vms        map[int]*fakeFC // by pid
-	cmds       []string
-	nft        string
-	noSetClock bool // old agent
-	noAsync    bool // Firecracker refuses the Async engine
-	nftErr     error
-	ctErr      error
-	nftAtStart map[string]string // ruleset in force when each VM's process started
-	idleS      float64
-	hangOps    map[string]bool // agent ops the guest never answers
-	starts     int             // processes started
-	failPager  bool            // no pager starts
-	pagers     map[int]int     // VMM pid -> its pager's
-	failStart  int             // fail the failStart-th process start (1-based; 0 = never)
-	failResume int             // refuse this many resumes (PATCH /vm Resumed) with 503
-	failSnap   int             // refuse this many snapshot creates like a full team quota (EDQUOT)
-	slowGo     chan struct{}   // "slow" execs (sessions) send their end once this is closed
-	loseExec   int             // ignore this many exec requests (lost in a vsock reset)
-	execKilled map[string]bool // execs (by argv[0]) the agent reports timed out and killed
-	sockDelay  time.Duration   // the API socket appears this long after the start (a stalled fs)
+	mu          sync.Mutex
+	next        int
+	vms         map[int]*fakeFC // by pid
+	cmds        []string
+	nft         string
+	noSetClock  bool // old agent
+	noAsync     bool // Firecracker refuses the Async engine
+	nftErr      error
+	ctErr       error
+	nftAtStart  map[string]string // ruleset in force when each VM's process started
+	idleS       float64
+	hangOps     map[string]bool // agent ops the guest never answers
+	starts      int             // processes started
+	failPager   bool            // no pager starts
+	pagers      map[int]int     // VMM pid -> its pager's
+	dumpPad     []byte          // makes a memory dump whole pages
+	pagerLayers []*memLayer     // of the last StartPager
+	failStart   int             // fail the failStart-th process start (1-based; 0 = never)
+	failResume  int             // refuse this many resumes (PATCH /vm Resumed) with 503
+	failSnap    int             // refuse this many snapshot creates like a full team quota (EDQUOT)
+	slowGo      chan struct{}   // "slow" execs (sessions) send their end once this is closed
+	loseExec    int             // ignore this many exec requests (lost in a vsock reset)
+	execKilled  map[string]bool // execs (by argv[0]) the agent reports timed out and killed
+	sockDelay   time.Duration   // the API socket appears this long after the start (a stalled fs)
 }
 
 func init() { quotaCtl = func(string) error { return nil } }
@@ -217,7 +219,7 @@ func (h *fakeHost) Alive(pid int, id string) bool {
 }
 
 // StartPager: a process that ends with its VMM, like the real one.
-func (h *fakeHost) StartPager(v VM, root string, ws []pageRange, uid, gid, vmm int) (int, error) {
+func (h *fakeHost) StartPager(v VM, root string, ws []pageRange, layers []*memLayer, uid, gid, vmm int) (int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.failPager || len(ws) == 0 {
@@ -228,7 +230,7 @@ func (h *fakeHost) StartPager(v VM, root string, ws []pageRange, uid, gid, vmm i
 	}
 	h.next++
 	h.vms[h.next] = &fakeFC{h: h, id: v.ID, root: root, pid: h.next, done: make(chan struct{})}
-	h.pagers[vmm] = h.next
+	h.pagers[vmm], h.pagerLayers = h.next, layers
 	return h.next, os.WriteFile(filepath.Join(root, pagerSock), nil, 0o600)
 }
 
@@ -380,7 +382,7 @@ func (f *fakeFC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.epoch++ // the guest drops its vsock connections; the host side stays open
 		f.mu.Unlock()
 		os.WriteFile(filepath.Join(f.root, str("snapshot_path")), []byte("vmstate"), 0o600)
-		os.WriteFile(filepath.Join(f.root, str("mem_file_path")), []byte("mem"), 0o600)
+		os.WriteFile(filepath.Join(f.root, str("mem_file_path")), append([]byte("mem"), f.h.dumpPad...), 0o600)
 	case "PUT /snapshot/load":
 		mb, _ := body["mem_backend"].(map[string]any)
 		if !exists(filepath.Join(f.root, str("snapshot_path"))) || !exists(filepath.Join(f.root, mb["backend_path"].(string))) {

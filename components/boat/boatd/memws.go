@@ -103,15 +103,6 @@ func touchedRanges(path string) []pageRange {
 	return residentRanges(f, dataRanges(f))
 }
 
-func fileRanges(path string) []pageRange {
-	f, err := openJail(path, os.O_RDONLY)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	return dataRanges(f)
-}
-
 // savedWS is the content of a wsFile. Need: pages read after a restore, first needed
 // first. Dirty: what the last dump wrote; replaced by the next one, so it cannot pile up.
 type savedWS struct {
@@ -187,7 +178,9 @@ func firstPages(ranges []pageRange, limit int64) []pageRange {
 // restore meanwhile sets up the network and starts the VMM.
 func (m *Manager) prefetchMem(v VM) {
 	ranges := mergeRanges(loadWS(m.vmDir(v.ID)), wsMergeGap, 2*wsMaxBytes)
-	if len(ranges) == 0 {
+	hot := false // the pager reads from memory then
+	m.withHotLayers(filepath.Join(m.root(v.ID), memFile), func(l []*memLayer) { hot = l != nil })
+	if len(ranges) == 0 || hot {
 		return
 	}
 	f, err := openJail(filepath.Join(m.root(v.ID), memFile), os.O_RDONLY)

@@ -37,15 +37,17 @@ const (
 	// when it cannot start a thread. The queue is longer than the faults a VM can have.
 	pagerWorkers = 16
 	pagerQueue   = 1 << 16
-	pagerMaxMsg  = 64 << 10 // Firecracker's description of the guest memory
+
+	pagerFirstLayer = 6        // fd
+	pagerMaxMsg     = 64 << 10 // Firecracker's description of the guest memory
 
 	pollIn           = 1
 	madvPopulateRead = 22
 )
 
 // StartPager runs a pager for vmm in the VM's cgroup, as the VM's uid. It inherits the
-// listening socket and the memory file, so it opens nothing itself.
-func (p realProcs) StartPager(v VM, root string, ws []pageRange, uid, gid, vmm int) (int, error) {
+// listening socket, the memory file and its hot layers, so it opens nothing itself.
+func (p realProcs) StartPager(v VM, root string, ws []pageRange, layers []*memLayer, uid, gid, vmm int) (int, error) {
 	if !p.cfg.cgroupLimits || p.cfg.CgroupParent == "" {
 		return 0, errors.New("needs the VM's cgroup")
 	}
@@ -82,14 +84,18 @@ func (p realProcs) StartPager(v VM, root string, ws []pageRange, uid, gid, vmm i
 		return 0, err
 	}
 	defer faults.Close()
-	ranges, err := json.Marshal(ws)
+	in, extra := pagerInput{WS: ws}, []*os.File{sock, mem, faults}
+	for _, l := range layers {
+		in.Layers, extra = append(in.Layers, l.ranges), append(extra, l.f)
+	}
+	stdin, err := json.Marshal(in)
 	if err != nil {
 		return 0, err
 	}
 	cmd := exec.Command(self, pagerArg, v.ID, strconv.Itoa(vmm), strconv.Itoa(uid))
 	cmd.Dir, cmd.Env = "/", []string{"GOMAXPROCS=2", "GOMEMLIMIT=16MiB"}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(ranges), logf, logf
-	cmd.ExtraFiles = []*os.File{sock, mem, faults}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(stdin), logf, logf
+	cmd.ExtraFiles = extra
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, UseCgroupFD: true, CgroupFD: int(cg.Fd()),
 		Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
 	if err := cmd.Start(); err != nil {
@@ -123,7 +129,8 @@ type guestRegion struct {
 }
 
 // runPager is the pager process: fd 3 listens, fd 4 is the memory file, fd 5 logs the
-// faults, stdin has the working set (none: only record). args: VM ID (so that its cmdline names the VM, see Alive), VMM pid, uid.
+// faults, fds from 6 are the layers, stdin has a pagerInput (no working set: only record).
+// args: VM ID (so that its cmdline names the VM, see Alive), VMM pid, uid.
 func runPager(args []string) error {
 	if len(args) != 3 {
 		return errors.New("usage: boatd " + pagerArg + " VM VMM-PID UID")
@@ -139,11 +146,16 @@ func runPager(args []string) error {
 	} else if e != 0 {
 		return fmt.Errorf("pidfd_open: %w", e)
 	}
-	var ws []pageRange
-	if err := json.NewDecoder(io.LimitReader(os.Stdin, wsMaxFile)).Decode(&ws); err != nil {
+	var in pagerInput
+	if err := json.NewDecoder(io.LimitReader(os.Stdin, wsMaxFile)).Decode(&in); err != nil {
 		return fmt.Errorf("working set: %w", err)
 	}
-	mem, err := mapMemFile(os.NewFile(4, memFile))
+	ws := in.WS
+	var layers []*memLayer
+	for i, r := range in.Layers {
+		layers = append(layers, &memLayer{os.NewFile(uintptr(pagerFirstLayer+i), "layer"), r})
+	}
+	mem, err := mapMemory(os.NewFile(4, memFile), layers)
 	if err != nil {
 		return err
 	}
@@ -160,6 +172,56 @@ func runPager(args []string) error {
 		p.cluster = p.page
 	}
 	return p.serve(int(vmmFD), ws)
+}
+
+// pagerInput is what boatd tells the pager on stdin.
+type pagerInput struct {
+	WS     []pageRange   `json:"ws"`
+	Layers [][]pageRange `json:"layers,omitempty"` // bottom first; their files are the fds from pagerFirstLayer
+}
+
+// mapMemory maps the memory file, with each layer's ranges mapped over it from the layer's
+// file: the same bytes, but in the page cache already.
+func mapMemory(f *os.File, layers []*memLayer) ([]byte, error) {
+	plain, err := syscall.Dup(int(f.Fd()))
+	if err != nil {
+		return nil, err
+	}
+	mem, err := mapMemFile(f)
+	if err == nil {
+		if lerr := mapLayers(mem, layers); lerr != nil {
+			log.Printf("memory layers: %v", lerr)
+			syscall.Munmap(mem)
+			mem, err = mapMemFile(os.NewFile(uintptr(plain), memFile))
+			plain = -1
+		}
+	}
+	if plain >= 0 {
+		syscall.Close(plain)
+	}
+	return mem, err
+}
+
+func mapLayers(mem []byte, layers []*memLayer) error {
+	page := int64(os.Getpagesize())
+	for _, l := range layers {
+		defer l.f.Close()
+		st, err := l.f.Stat()
+		if err != nil {
+			return err
+		}
+		size := min(int64(len(mem)), st.Size())
+		for _, r := range l.ranges {
+			if r[0] < 0 || r[1] <= 0 || (r[0]|r[1])%page != 0 || r[0] > size || r[1] > size-r[0] {
+				return fmt.Errorf("range %v of a file of %d bytes", r, size)
+			}
+			if _, _, e := syscall.Syscall6(syscall.SYS_MMAP, uintptr(unsafe.Pointer(&mem[r[0]])), uintptr(r[1]),
+				syscall.PROT_READ, syscall.MAP_PRIVATE|syscall.MAP_FIXED, l.f.Fd(), uintptr(r[0])); e != 0 {
+				return fmt.Errorf("mapping %v: %w", r, e)
+			}
+		}
+	}
+	return nil
 }
 
 func mapMemFile(f *os.File) ([]byte, error) {

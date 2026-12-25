@@ -187,13 +187,14 @@ func (m *Manager) mergeDiff(v VM, diff, dst string, diffSynced bool) error {
 		}
 	}
 	t2 := time.Now()
-	err := m.copyExtents(diff, dst)
-	if err == nil { // both files are clean here: SEEK_DATA is cheap
+	copied, err := copyExtentsPaced(diff, dst, m.paceDumpCopy)
+	if err == nil {
 		need := touchedRanges(base)
 		if m.pagerOf(v.ID) != 0 { // it logs what the guest really asked for
 			need = append(readWS(m.vmDir(v.ID)).Need, m.pagerFaults(v.ID)...)
 		}
-		saveWS(m.vmDir(v.ID), need, fileRanges(diff))
+		saveWS(m.vmDir(v.ID), need, copied)
+		m.keepHot(v.ID, base, diff, dst, copied)
 	}
 	log.Printf("%s: merge reflink=%dms flush=%dms copy=%dms", v.ID, t1.Sub(t0).Milliseconds(), t2.Sub(t1).Milliseconds(), time.Since(t2).Milliseconds())
 	return err
@@ -234,27 +235,24 @@ func (m *Manager) copyMem(src, dst string, sameTeam bool) error {
 
 // copyExtents overlays the data regions of src on dst.
 func copyExtents(src, dst string) error {
-	return copyExtentsPaced(src, dst, nil)
+	_, err := copyExtentsPaced(src, dst, nil)
+	return err
 }
 
-func (m *Manager) copyExtents(src, dst string) error {
-	return copyExtentsPaced(src, dst, m.paceDumpCopy)
-}
-
-func copyExtentsPaced(src, dst string, pace func(int64)) error {
+func copyExtentsPaced(src, dst string, pace func(int64)) ([]pageRange, error) {
 	in, err := openJail(src, os.O_RDONLY)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer in.Close()
 	out, err := openJail(dst, os.O_WRONLY)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer out.Close()
 	st, err := in.Stat()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	return copyDataPaced(in, out, st.Size(), true, pace)
 }

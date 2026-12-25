@@ -94,6 +94,7 @@ type Manager struct {
 	prefetchFn  func(*os.File, []pageRange)                      // reads a working set ahead; nil = readAhead. A test hook
 	freezeGate  func(parentID string)                            // runs just before a fork freezes its parent, under the parent lock. A test hook
 
+	hot hotMem // layers of merged memory files (hotmem.go)
 	dio dumpIO // dumps capped while VMs boot (writeback.go)
 
 	ctFlushErrs atomic.Int64      // conntrack flushes that failed: stale flows may survive
@@ -785,7 +786,10 @@ func (m *Manager) makeVMDir(v VM) error {
 	return os.MkdirAll(m.root(v.ID), 0o700)
 }
 
-func (m *Manager) removeVMDir(id string) error { return m.removeStoreDir(m.vmDir(id)) }
+func (m *Manager) removeVMDir(id string) error {
+	m.hot.dropVM(id)
+	return m.removeStoreDir(m.vmDir(id))
+}
 
 // ---- btrfsQgroups: one limited subvolume per team ----
 //

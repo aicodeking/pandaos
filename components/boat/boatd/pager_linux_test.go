@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"math/rand"
 	"net"
 	"os"
 	"os/exec"
@@ -148,7 +149,56 @@ func TestPagerRefusesALayoutOutsideItsFile(t *testing.T) {
 }
 
 func TestStartPagerNeedsTheVMsCgroup(t *testing.T) {
-	if _, err := (realProcs{}).StartPager(VM{ID: "vm-a"}, t.TempDir(), nil, 1, 1, os.Getpid()); err == nil || errors.Is(err, os.ErrNotExist) {
+	if _, err := (realProcs{}).StartPager(VM{ID: "vm-a"}, t.TempDir(), nil, nil, 1, 1, os.Getpid()); err == nil || errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("started without a cgroup: %v", err)
+	}
+}
+
+// What the pager maps is the memory file, read from the layers where they have it.
+func TestPagerMapsTheLayers(t *testing.T) {
+	rnd := rand.New(rand.NewSource(3))
+	m, v := hotVM(t, rnd)
+	for range 3 {
+		mergeRandom(t, m, v, rnd)
+	}
+	path := filepath.Join(m.root(v.ID), memFile)
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func() (*os.File, []*memLayer) { // the pager closes its own descriptors
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ls []*memLayer
+		for _, l := range layersOf(m, path) {
+			fd, err := syscall.Dup(int(l.f.Fd()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ls = append(ls, &memLayer{os.NewFile(uintptr(fd), "layer"), l.ranges})
+		}
+		return f, ls
+	}
+	f, layers := open()
+	if len(layers) != 4 {
+		t.Fatalf("%d layers", len(layers))
+	}
+	got, err := mapMemory(f, layers)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("the mapped layers differ from the file: %v", err)
+	}
+	maps, err := os.ReadFile("/proc/self/maps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := bytes.Count(maps, []byte(snapDiff+" (deleted)")); n < 20 {
+		t.Fatalf("%d mappings of the diffs", n)
+	}
+	f, layers = open() // a layer that does not fit: the plain file
+	layers[2].ranges = []pageRange{{0, int64(len(want)) + int64(os.Getpagesize())}}
+	if got, err = mapMemory(f, layers); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("no fallback to the file: %v", err)
 	}
 }

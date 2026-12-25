@@ -68,7 +68,7 @@ func TestPagerUnderLoad(t *testing.T) {
 	for i := 0; i < pages/2; i++ {
 		ws = append(ws, pageRange{int64(rand.Intn(pages)) * page, int64(1+rand.Intn(40)) * page})
 	}
-	stdin, _ := json.Marshal(firstPages(ws, 32<<20))
+	stdin, _ := json.Marshal(pagerInput{WS: firstPages(ws, 32<<20)})
 	var out strings.Builder
 	pager := exec.Command(os.Args[0], "-test.run=^TestPagerProcess$", "-test.v")
 	pager.Env = []string{"BOAT_TEST_PAGER=vm-a " + strconv.Itoa(vmm.Process.Pid) + " " + strconv.Itoa(os.Getuid()), "GOMAXPROCS=2", "GOMEMLIMIT=16MiB"}

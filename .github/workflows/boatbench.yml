@@ -76,7 +76,7 @@ jobs:
           go-version-file: components/boat/boatd/go.mod
           cache: false
       - name: Linux-only boatd tests (the nix sandbox may lack userfaultfd)
-        run: cd components/boat/boatd && go test -count=20 -run 'TestPager|Resident|SetPages' . && go test -v -race -run 'TestPager(Serves|UnderLoad)' .
+        run: cd components/boat/boatd && go test -count=20 -run 'TestPager|Hot|Resident|SetPages' . && go test -v -race -run 'TestPager(Serves|UnderLoad)' .
       - id: plan
         name: Preset matrix
         env:

@@ -103,10 +103,12 @@ func copySparse(in, out *os.File, size int64) error { return copyData(in, out, s
 // copyData copies the data regions of in to the same offsets in out; with clone, as
 // reflinks where the filesystem can (no second write of data already on disk).
 func copyData(in, out *os.File, size int64, clone bool) error {
-	return copyDataPaced(in, out, size, clone, nil)
+	_, err := copyDataPaced(in, out, size, clone, nil)
+	return err
 }
 
-func copyDataPaced(in, out *os.File, size int64, clone bool, pace func(int64)) error {
+// copyDataPaced also returns what it copied.
+func copyDataPaced(in, out *os.File, size int64, clone bool, pace func(int64)) (copied []pageRange, err error) {
 	const copyChunk = 4 << 20
 	for off := int64(0); off < size; {
 		data, err := in.Seek(off, seekData)
@@ -120,6 +122,7 @@ func copyDataPaced(in, out *os.File, size int64, clone bool, pace func(int64)) e
 		if err != nil {
 			hole = size
 		}
+		copied = append(copied, pageRange{data, hole - data})
 		if clone && cloneRange(out, in, data, hole-data) == nil {
 			off = hole
 			continue
@@ -132,7 +135,7 @@ func copyDataPaced(in, out *os.File, size int64, clone bool, pace func(int64)) e
 			}
 			written, err := io.Copy(io.NewOffsetWriter(out, pos), io.NewSectionReader(in, pos, n))
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if pace != nil && written > 0 {
 				pace(written)
@@ -141,5 +144,5 @@ func copyDataPaced(in, out *os.File, size int64, clone bool, pace func(int64)) e
 		}
 		off = hole
 	}
-	return nil
+	return copied, nil
 }
