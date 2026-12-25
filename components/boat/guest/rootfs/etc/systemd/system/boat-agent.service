@@ -1,9 +1,10 @@
 [Unit]
 Description=boat guest agent (JSON lines on vsock port 1024)
-# Every create waits for the agent, so it starts first and not after basic.target: boatd's
-# "rw" has the kernel mount the root writable, so systemd-remount-fs.service is no reason to wait. It listens once boat-managed-env.service has made /run/boat (no After=:
-# the two start side by side), and holds back tenant work until boat-booted.service has run:
-# EARLY_OPS in boat-agent.py.
+# Every create waits for the agent, so it starts first and not after basic.target. boatd's
+# "rw" has the kernel mount the root writable: no need to wait for systemd-remount-fs.service.
+# It listens once boat-managed-env.service has made /run/boat (no After=: the two start side
+# by side), and holds back tenant work until boat-booted.service has run: EARLY_OPS in
+# boat-agent.py.
 DefaultDependencies=no
 Conflicts=shutdown.target
 Before=shutdown.target
