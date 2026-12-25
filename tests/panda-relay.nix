@@ -258,9 +258,9 @@ pkgs.testers.runNixOSTest {
           assert "now hosting for your devices" in signin and "host token" in signin, signin
           # The token file is gone once the sign-in ended, and the token went via LoadCredential.
           machine.fail("test -e /run/panda-relay-enroll/relay-token.json")
-          assert "relay-token:/run/panda-relay-enroll/relay-token.json" in machine.succeed(
-              "systemctl show -P LoadCredential pandacode-sign-in.service"
-          )
+          # Not `systemctl show -P LoadCredential`: it cannot print that property's type.
+          sign_in_conf = machine.succeed("systemctl cat pandacode-sign-in.service")
+          assert "LoadCredential=relay-token:/run/panda-relay-enroll/relay-token.json" in sign_in_conf, sign_in_conf
           host_token = machine.succeed(f"jq -r .token {stub_state}").strip()
           assert len(host_token) > 20, host_token
           journal = machine.succeed("journalctl -o cat -u panda-relay-host-enroll.service -u pandacode-sign-in.service")
