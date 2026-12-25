@@ -1263,7 +1263,7 @@ class BootGateTest(unittest.TestCase):
     def test_a_boot_that_never_finishes_is_refused_and_can_still_recover(self):
         with mock.patch.object(agent, "BOOTED_TIMEOUT_S", 0.01):
             self.ask({"op": "exec", "argv": ["true"], "user": None})
-            self.assertEqual(json.loads(self.replies.readline())["code"], "not_ready")
+            self.assertIn("still booting", json.loads(self.replies.readline())["error"])
         self.assertFalse(agent._booted.is_set())
         open(self.flag, "w").close()
         self.ask({"op": "exec", "argv": ["true"], "user": None})

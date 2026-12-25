@@ -1002,7 +1002,7 @@ def wait_booted(path=None, timeout=None):
         if os.path.exists(path):
             _booted.set()
         elif time.monotonic() > deadline:
-            raise OpError("the guest is still booting (boat-booted.service has not run)", code="not_ready")
+            raise OpError("the guest is still booting (boat-booted.service has not run)")
         else:
             time.sleep(0.002)
 
