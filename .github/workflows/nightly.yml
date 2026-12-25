@@ -1,20 +1,61 @@
 name: nightly
 
+# Every flake check on its own runner; `report` merges their metrics and names
+# the ones that failed. The list comes from the flake, so no check is left out.
 on:
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
+    inputs:
+      runs:
+        description: Run every check this many times (1 to 9), uncached after the first, to find flaky ones
+        default: "1"
 
 permissions: {}
 
 jobs:
-  bench:
+  plan:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 30
+    outputs:
+      checks: ${{ steps.list.outputs.checks }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+        with:
+          extra_nix_config: |
+            fallback = true
+            connect-timeout = 15
+
+      - name: List the checks
+        id: list
+        run: |
+          set -euo pipefail
+          checks=$(nix eval --json --no-update-lock-file .#checks.x86_64-linux --apply builtins.attrNames)
+          test "$(jq length <<<"$checks")" -gt 0 || { echo "::error::the flake has no checks"; exit 1; }
+          echo "checks=$checks" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: plan
+    permissions:
+      contents: read
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.plan.outputs.checks) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
 
       - name: Enable KVM
         run: |
@@ -36,26 +77,41 @@ jobs:
       - uses: DeterminateSystems/magic-nix-cache-action@6221693898146dc97e38ad0e013488a16477a4c4 # v9
         continue-on-error: true
 
-      # Build each check separately so one failure doesn't hide the others' metrics.
-      # Cached checks print no log, but their result-*/metrics.json still exists.
-      - name: Run checks
-        id: checks
-        run: |
-          set -o pipefail
-          mkdir -p logs
-          status=0
-          for c in $(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]'); do
-            echo "::group::$c"
-            .github/scripts/nix-retry.sh "logs/$c.log" nix build ".#checks.x86_64-linux.$c" -L -o "result-$c" || status=1
-            echo "::endgroup::"
-          done
-          echo "status=$status" >> "$GITHUB_OUTPUT"
+      # A cached check prints no log, but its metrics.json still exists.
+      - name: Run the check
+        env:
+          CHECK: ${{ matrix.check }}
+          RUNS: ${{ inputs.runs || '1' }}
+        run: .github/scripts/nightly-check.sh "$CHECK" out "$RUNS"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: check-${{ matrix.check }}
+          path: out/
+          retention-days: 30
+
+  report:
+    needs: [plan, check]
+    if: always()
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          pattern: check-*
+          path: checks
 
       - name: Collect metrics
         if: always()
         run: |
           shopt -s nullglob
-          python3 bench/collect.py result-* logs/*.log | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 bench/collect.py checks/check-* checks/check-*/check.log | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -63,9 +119,11 @@ jobs:
           name: bench-results-${{ github.run_id }}
           path: |
             bench/results/*.json
-            logs/
+            checks/
           retention-days: 30
 
-      - name: Fail if any check failed
-        if: steps.checks.outputs.status != '0'
-        run: exit 1
+      - name: Name the failed checks
+        if: always()
+        env:
+          CHECKS: ${{ needs.plan.outputs.checks }}
+        run: .github/scripts/nightly-report.sh "$CHECKS" checks

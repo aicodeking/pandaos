@@ -240,7 +240,9 @@ pkgs.testers.runNixOSTest {
           # The sandbox as systemd-analyze rates it (0 = locked down, 10 = none; "OK" < 5).
           exposure = machine.succeed("systemd-analyze security panda-relay.service | tail -n 1")
           print(exposure)
-          score = float(re.search(r"([0-9.]+)", exposure.split(":", 1)[1]).group(1))
+          score_match = re.search(r"([0-9.]+)", exposure.split(":", 1)[1])
+          assert score_match, exposure
+          score = float(score_match.group(1))
           emit({"panda_relay_exposure": score})
           assert score < 5.0, exposure
 

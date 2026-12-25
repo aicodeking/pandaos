@@ -45,6 +45,9 @@ let
 
 
     def shutdown(*_):
+        # TERM comes twice, from systemd (whole cgroup) and forwarded by the
+        # redactor: a second one inside print() raises "reentrant call".
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         print("stub: shutting down", flush=True)
         print("Token: shutdownstubtok", flush=True)
         sys.exit(130)
