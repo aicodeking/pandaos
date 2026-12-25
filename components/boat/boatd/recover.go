@@ -42,10 +42,18 @@ func (m *Manager) dropCutDump(v VM) VM {
 }
 
 // unpause resumes an adopted VM that the last boatd may have left paused for a dump. A
-// running VM ignores it.
-func (m *Manager) unpause(v VM) {
+// running VM ignores it. It gives up when done says the VMM is gone: the caller holds the
+// VM's lock, which watch needs to record the exit.
+func (m *Manager) unpause(v VM, done <-chan struct{}) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	go func() {
+		select {
+		case <-done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	if err := resumeAfterSnapshot(ctx, newFC(filepath.Join(m.root(v.ID), apiSock))); err != nil {
 		log.Printf("%s: resume after a boatd restart: %v", v.ID, err)
 	}

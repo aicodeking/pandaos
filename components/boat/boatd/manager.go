@@ -1424,10 +1424,11 @@ func (m *Manager) reconcile() error {
 				}
 				promotedAdopted = true
 			}
+			done := m.procs.Adopt(v.PID, v.ID)
 			go func(v VM) { // a crash may have left them lifted; a new dump owns its limits
 				unlock := m.lock(v.ID)
 				defer unlock()
-				m.unpause(v)
+				m.unpause(v, done)
 				if m.dumpGeneration(v.ID) == 0 {
 					m.setMemLimits(v)
 				}
@@ -1437,7 +1438,6 @@ func (m *Manager) reconcile() error {
 					log.Printf("%s: %v", v.ID, err)
 				}
 			}
-			done := m.procs.Adopt(v.PID, v.ID)
 			m.dones[v.ID] = done
 			go m.watch(v.ID, v.PID, done)
 			continue

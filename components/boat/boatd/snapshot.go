@@ -592,7 +592,11 @@ func resumeAfterSnapshot(ctx context.Context, fc *fcClient) error {
 		if err == nil {
 			return nil
 		}
-		time.Sleep(d)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(d):
+		}
 		err = fc.resume(ctx)
 	}
 	return err

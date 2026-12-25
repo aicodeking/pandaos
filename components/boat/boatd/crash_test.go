@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // boatd is killed at every stage of a create, a fork, a fork release and a resume, once
@@ -287,4 +288,26 @@ func TestFailedFenceLeavesNoNetns(t *testing.T) {
 	if live := liveNetns(h.cmds); len(live) != 0 || h.starts != 0 {
 		t.Fatalf("netns left %v, VMMs started %d", live, h.starts)
 	}
+}
+
+// The exit of a VMM that dies while the next boatd still tries to unpause it is recorded
+// at once, not after the last retry.
+func TestExitDuringUnpauseIsNoticed(t *testing.T) {
+	old := resumeRetries
+	resumeRetries = []time.Duration{time.Hour}
+	t.Cleanup(func() { resumeRetries = old })
+	m, h := newTestManager(t, nil)
+	v := mustCreate(t, m, CreateReq{Team: "t"})
+	m.closeWatches()
+	h.mu.Lock()
+	h.failResume = 1
+	h.mu.Unlock()
+	m2, err := newManager(m.cfg, h.run, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m2.closeWatches)
+	eventually(t, "unpause refused", func() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.failResume == 0 })
+	h.Kill(v.PID)
+	eventually(t, "exit noticed", func() bool { x, _ := m2.get(v.ID); return x.State == Stopped })
 }
