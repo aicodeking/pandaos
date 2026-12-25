@@ -158,7 +158,10 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(f"test \"$(systemctl show -p MainPID --value panda-cu)\" != {pid}", timeout=60)
         machine.wait_until_succeeds(f"test \"$(stat -c %Y /run/panda-cu/ready)\" -ge {t0}", timeout=90)
         # journald can lag the restart; wait for the line instead of reading once.
-        machine.wait_until_succeeds("journalctl -u panda-cu --no-pager | grep -qi 'session ended'", timeout=60)
-        print(machine.succeed("journalctl -u panda-cu --no-pager | grep -i 'session ended' | tail -3"))
+        # By identifier, not -u: a short-lived systemd-cat writes it, and if that exits before
+        # journald reads its cgroup the entry has no _SYSTEMD_UNIT (the print shows whether).
+        ended = f"journalctl -b -t panda-cu-session --since '@{t0}' --no-pager"
+        machine.wait_until_succeeds(f"{ended} | grep -qi 'session ended'", timeout=60)
+        print(machine.succeed(f"{ended} -g 'session ended' -o verbose --output-fields=MESSAGE,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER"))
   '';
 }
