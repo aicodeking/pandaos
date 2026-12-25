@@ -60,6 +60,15 @@ def host_rss_mib(bd, vm):
     return round(int(m.group(1)) / 1024, 1) if m else None
 
 
+def disk(bd, vm):
+    """(write, read) MiB/s of 1 GiB with O_DIRECT on the root disk, best of 3: the runner's disk is shared."""
+    out = bd.exec(vm, ["sh", "-c", """f=/root/.kbench; for i in 1 2 3; do
+        dd if=/dev/zero of=$f bs=1M count=1024 oflag=direct conv=fsync 2>&1 | sed -n 's/^.*copied, \\([0-9.]*\\) s.*/w \\1/p'
+        dd if=$f of=/dev/null bs=1M iflag=direct 2>&1 | sed -n 's/^.*copied, \\([0-9.]*\\) s.*/r \\1/p'; done; rm -f $f"""], user="root")
+    secs = {k: [float(v) for kk, v in re.findall(r"^([wr]) ([0-9.]+)$", out, re.M) if kk == k] for k in "wr"}
+    return round(1024 / min(secs["w"])), round(1024 / min(secs["r"]))
+
+
 def sample(bd, image, i, idle_s):
     t0 = time.monotonic()
     vm = bd.create(image, "k%d-%s" % (i, image))["id"]
@@ -69,6 +78,7 @@ def sample(bd, image, i, idle_s):
     row = {"image": image, "i": i, "create_s": round(t1 - t0, 4), "ready_s": round(t2 - t0, 4), **bd.log_fields(vm)}
     settle(bd, vm)
     row.update(guest_times(bd, vm))
+    row["chain"] = bd.exec(vm, ["systemd-analyze", "critical-chain", "--no-pager", "basic.target"], user="root")
     if idle_s:
         time.sleep(idle_s)
         row["idle_rss_mib"] = host_rss_mib(bd, vm)
@@ -78,6 +88,7 @@ def sample(bd, image, i, idle_s):
             bd.exec(vm, ["true"])
             lat.append((time.monotonic() - t) * 1000)
         row["exec_ms"] = [round(x, 3) for x in lat]
+        row["disk_write_mib_s"], row["disk_read_mib_s"] = disk(bd, vm)
     bd.delete(vm)
     return row
 
@@ -119,10 +130,11 @@ def report(rows, images):
     for image in images:
         mine = [r for r in rows if r["image"] == image]
         out[image] = {p: summary([r[p] for r in mine if p in r]) for p in PHASES if any(p in r for r in mine)}
-        rss = [r["idle_rss_mib"] for r in mine if r.get("idle_rss_mib")]
+        for k in ("idle_rss_mib", "disk_write_mib_s", "disk_read_mib_s"):
+            vals = [r[k] for r in mine if r.get(k)]
+            if vals:
+                out[image][k] = summary(vals)
         lat = [x for r in mine for x in r.get("exec_ms", [])]
-        if rss:
-            out[image]["idle_rss_mib"] = summary(rss)
         if lat:
             out[image]["exec_ms"] = summary(lat)
     return out
@@ -145,7 +157,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--images", default="base,head")
     ap.add_argument("--samples", type=int, default=12)
-    ap.add_argument("--idle-samples", type=int, default=3, help="samples that also measure idle RSS and exec latency")
+    ap.add_argument("--idle-samples", type=int, default=3, help="samples that also measure idle RSS, exec latency and disk throughput")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     images = a.images.split(",")
@@ -158,7 +170,7 @@ def main():
         for image in images if i % 2 else images[::-1]:
             row = sample(bd, image, i, 8 if i <= a.idle_samples else 0)
             rows.append(row)
-            print(json.dumps({k: v for k, v in row.items() if k != "exec_ms"}), flush=True)
+            print(json.dumps({k: v for k, v in row.items() if k not in ("exec_ms", "chain")}), flush=True)
     for image in images:
         timeline(bd, image, a.out)
     summ = report(rows, images)

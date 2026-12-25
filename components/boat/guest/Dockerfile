@@ -120,9 +120,8 @@ RUN ln -s boat /usr/local/bin/host \
       e2scrub_reap.service systemd-networkd-wait-online.service cloud-init.target \
  && systemctl mask modprobe@.service systemd-modules-load.service \
  && mkdir -p /etc/systemd/system-generators \
- && for g in bless-boot cryptsetup gpt-auto hibernate-resume integritysetup veritysetup; do \
-      test -x "/usr/lib/systemd/system-generators/systemd-$g-generator" \
-        && ln -s /dev/null "/etc/systemd/system-generators/systemd-$g-generator"; done \
+ && for g in bless-boot cryptsetup gpt-auto hibernate-resume integritysetup system-update veritysetup; do \
+      ln -s /dev/null "/etc/systemd/system-generators/systemd-$g-generator"; done \
  && systemctl set-default multi-user.target \
  && rm -f /etc/ssh/ssh_host_* && : > /etc/machine-id \
  && rm -rf /var/lib/apt/lists/* /var/cache/* /var/log/*.log /tmp/* /root/.npm /root/.cache /home/dev/.cache

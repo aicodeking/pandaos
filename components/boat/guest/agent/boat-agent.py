@@ -41,7 +41,8 @@ BOAT_DIR = os.environ.get("BOAT_DIR", "/etc/boat")
 # an atomic write cannot replace that link with a persistent credential file.
 ENV_FILE = "/run/boat/env"
 # boat-booted.service makes it once basic.target is reached and the root disk is grown.
-BOOTED_FILE = "/run/boat/booted"
+RUNTIME_DIR = "/run/boat"
+BOOTED_FILE = RUNTIME_DIR + "/booted"
 BOOTED_TIMEOUT_S = 60
 IDENTITY_FILE = os.path.join(BOAT_DIR, "identity.json")
 EXEC_USER = os.environ.get("BOAT_EXEC_USER", "dev")
@@ -1111,6 +1112,10 @@ def main(argv):
     tcp = argv[argv.index("--tcp") + 1] if "--tcp" in argv else None
     if not tcp:
         _booted.clear()
+        # boat-managed-env.service makes it, last, once /run is known to be the boot's tmpfs. Both
+        # units load python at the same time instead of in turn. If it fails, nothing is served.
+        while not os.path.isdir(RUNTIME_DIR):
+            time.sleep(0.002)
         restore_identity()
     srv = listen(tcp)
     log("listening on %s" % (tcp or "vsock:%d" % VSOCK_PORT))

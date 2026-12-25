@@ -1,12 +1,13 @@
 [Unit]
 Description=boat guest agent (JSON lines on vsock port 1024)
-# Every create waits for the agent, so it starts as soon as its own needs are met (root
-# writable, /run/boat made) and not after basic.target. It holds back tenant work itself
-# until boat-booted.service has run: EARLY_OPS in boat-agent.py.
+# Every create waits for the agent, so it starts as soon as the root is writable and not
+# after basic.target. It listens once boat-managed-env.service has made /run/boat (no After=:
+# the two start side by side), and holds back tenant work until boat-booted.service has run:
+# EARLY_OPS in boat-agent.py.
 DefaultDependencies=no
 Conflicts=shutdown.target
 Before=shutdown.target
-After=boat-managed-env.service
+After=systemd-remount-fs.service
 Requires=boat-managed-env.service
 
 [Service]
