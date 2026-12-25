@@ -33,6 +33,7 @@ const (
 	pagerLog  = "pager.log" // beside it: the offset of every page that faulted, 8 bytes each
 	pagerLogs = 64 << 10    // entries at most
 	pagerWait = 2 * time.Second
+	pagerSays = "pager:" // starts its line in firecracker.log
 )
 
 // startPager starts the pager of v's VMM and reports whether the restore can use it.
@@ -130,6 +131,11 @@ func (m *Manager) reapPager(id string) {
 	pid := m.pagerOf(id)
 	if pid == 0 {
 		return
+	}
+	for _, l := range strings.Split(tailOf(filepath.Join(m.vmDir(id), "firecracker.log"), 64<<10), "\n") {
+		if _, said, ok := strings.Cut(l, pagerSays); ok {
+			log.Printf("%s: pager%s", id, said)
+		}
 	}
 	deadline := time.Now().Add(pagerWait)
 	for i := 0; m.procs.Alive(pid, id); i++ {

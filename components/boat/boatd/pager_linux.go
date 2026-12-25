@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -31,6 +32,11 @@ const (
 	pagerCluster = 64 << 10  // copied around a fault
 	pagerChunk   = 256 << 10 // of the working set per copy: a fault waits for one at most
 	pagerRetry   = 50 * time.Microsecond
+	// Every fault that waits for the disk holds a thread, and the VM's cgroup has 256
+	// (pids.max), while KVM alone may wait for 64 pages per vCPU. The Go runtime aborts
+	// when it cannot start a thread. The queue is longer than the faults a VM can have.
+	pagerWorkers = 16
+	pagerQueue   = 1 << 16
 	pagerMaxMsg  = 64 << 10 // Firecracker's description of the guest memory
 
 	pollIn           = 1
@@ -223,8 +229,8 @@ func waitReadable(fd, vmmFD int) (gone bool, err error) {
 	}
 }
 
-// pager serves one VM's faults, each in a goroutine, while another one copies the working
-// set. mu makes "was this page given back?" and the copy after it one step, against the
+// pager serves one VM's faults with pagerWorkers goroutines while another one copies the
+// working set. mu makes "was this page given back?" and the copy after it one step, against the
 // reading of the event that says so: until that is read, the kernel refuses the copy
 // (EAGAIN). Nothing reads the disk with mu held.
 type pager struct {
@@ -236,6 +242,7 @@ type pager struct {
 	die     func(error) // the guest cannot go on
 	log     io.Writer
 	logged  int
+	served  atomic.Int64
 
 	mu      sync.Mutex
 	removed []uint64 // bitmap over mem: pages that read as zeros now
@@ -257,6 +264,14 @@ func newPager(uffd int, regions []guestRegion, mem []byte) (*pager, error) {
 }
 
 func (p *pager) serve(vmmFD int, ws []pageRange) error {
+	queue := make(chan uint64, pagerQueue)
+	for range pagerWorkers {
+		go func() {
+			for addr := range queue {
+				p.fault(addr)
+			}
+		}()
+	}
 	go p.populate(ws)
 	for {
 		if gone, err := waitReadable(p.uffd, vmmFD); gone || err != nil {
@@ -267,13 +282,18 @@ func (p *pager) serve(vmmFD int, ws []pageRange) error {
 			return err
 		}
 		for _, addr := range faults {
-			go p.fault(addr)
+			queue <- addr
 		}
 	}
 }
 
 func (p *pager) populate(ws []pageRange) {
+	t0, bytes := time.Now(), int64(0)
+	defer func() {
+		log.Printf("%s copied %d MiB in %d ms, %d faults meanwhile", pagerSays, bytes>>20, time.Since(t0).Milliseconds(), p.served.Load())
+	}()
 	for _, w := range ws {
+		bytes += w[1]
 		for _, r := range p.regions {
 			lo, hi := max(uint64(w[0]), r.Offset)/p.page*p.page, min(uint64(w[0]+w[1])+p.page-1, r.Offset+r.Size)/p.page*p.page
 			for off := lo; off < hi; off += pagerChunk {
@@ -356,6 +376,7 @@ func (p *pager) anyRemoved(off, length uint64) bool {
 }
 
 func (p *pager) fault(addr uint64) {
+	p.served.Add(1)
 	if e := p.serveFault(addr); e != 0 && !harmless(e) {
 		p.die(fmt.Errorf("fault at %#x: %w", addr, e))
 	}

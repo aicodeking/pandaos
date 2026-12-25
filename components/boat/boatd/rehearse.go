@@ -36,15 +36,18 @@ func (m *Manager) rehearse(ctx context.Context, v VM, sock string) {
 	}
 }
 
-// spareRehearsal also stops and starts sshd as the policy install will. It ends stopped
-// where the API installs the policy (that starts it, with the VM's own host keys), and
-// running where nothing else would start it.
-const spareRehearsal = rehearseReads + `
+// policyRehearsal is what the SSH policy install runs.
+const policyRehearsal = `
 systemctl stop ssh.service
 systemctl start ssh.service
 systemctl show ssh.service ssh.socket >/dev/null
 python3 -I /usr/local/libexec/boat-ssh-authorize rehearse
 true`
+
+// spareRehearsal also stops and starts sshd as the policy install will. It ends stopped
+// where the API installs the policy (that starts it, with the VM's own host keys), and
+// running where nothing else would start it.
+const spareRehearsal = rehearseReads + policyRehearsal
 
 // rehearseSpare maps the pages of a create's next guest steps. Best effort.
 func (m *Manager) rehearseSpare(ctx context.Context, v VM) {
@@ -88,7 +91,9 @@ func (m *Manager) recordWarmWS(ctx context.Context, image, size string) error {
 	}
 	need := touchedRanges(filepath.Join(m.root(v.ID), memFile))
 	if m.pagerOf(v.ID) != 0 {
-		m.rehearseSpare(ctx, v) // also the pages of the SSH policy step
+		if err := agentRun(ctx, filepath.Join(m.root(v.ID), vsockUDS), []string{"sh", "-c", policyRehearsal}, 30); err != nil {
+			return err
+		}
 		need = m.pagerFaults(v.ID)
 	}
 	saveWS(dir, need, nil)
