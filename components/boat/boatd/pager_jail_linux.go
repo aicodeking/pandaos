@@ -16,7 +16,8 @@ const (
 )
 
 // startNoNewPrivs starts cmd with no_new_privs, which a child has from the thread that
-// forks it. That thread keeps it for good, so it ends with this goroutine.
+// forks it. That thread keeps it for good, so no other goroutine gets it: it ends with
+// this one (the main thread stays, unused).
 func startNoNewPrivs(cmd *exec.Cmd) error {
 	started := make(chan error)
 	go func() {

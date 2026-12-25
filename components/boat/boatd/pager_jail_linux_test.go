@@ -110,8 +110,10 @@ func TestPagerIsLockedUp(t *testing.T) {
 			t.Errorf("fd %s is a dir", fd.Name())
 		}
 	}
-	if s := status("/proc/self/status"); s["NoNewPrivs"] != "0" {
-		t.Error("boatd itself lost its privileges")
+	for range 20 { // boatd's next children: none comes from the thread that started the pager
+		if b, err := exec.Command("grep", "NoNewPrivs", "/proc/self/status").Output(); err != nil || strings.Fields(string(b))[1] != "0" {
+			t.Fatalf("a later child of boatd: %q, %v", b, err)
+		}
 	}
 	vmm.Process.Kill()
 	vmm.Wait()
