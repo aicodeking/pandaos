@@ -477,6 +477,18 @@ class AgentTest(unittest.TestCase):
             ["systemctl", "restart", "ssh.service"],
         ])
 
+        # 4b. sshd still starting (is-active and is-failed both say no) and no managed policy:
+        # try-restart, or it could go on serving the keys it read before set_identity.
+        os.unlink(sshd_cfg)
+        calls.clear()
+        with mock.patch.object(agent, "write_atomic", side_effect=redirected_write_atomic), \
+             mock.patch.object(agent, "regenerate_host_keys"), \
+             mock.patch.object(agent, "SSH_AUTH_CONFIGS", (auth_cfg, auth_alt)), \
+             mock.patch.object(agent, "SSHD_CONFIG_FILE", sshd_cfg), \
+             mock.patch.object(agent, "run", side_effect=fake_run_inactive):
+            agent.regenerate_secrets()
+        self.assertEqual(calls[-1], ["systemctl", "try-restart", "ssh.service"])
+
         # 5. defer_ssh_restart=True writes machine-id + host keys without invoking systemctl.
         calls.clear()
         with mock.patch.object(agent, "write_atomic", side_effect=redirected_write_atomic), \
@@ -1189,6 +1201,51 @@ class UtmpIdleTest(unittest.TestCase):
                     self.assertEqual(agent.idle_seconds(), 3.5)
                     os.utime(pts1, (now_ts, now_ts))
                     self.assertEqual(agent.idle_seconds(), 0.0)
+
+
+class BootGateTest(unittest.TestCase):
+    """The agent serves identity before the guest is up, and holds tenant work until it is."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.flag = os.path.join(self.tmp.name, "booted")
+        patcher = mock.patch.object(agent, "BOOTED_FILE", self.flag)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        agent._booted.clear()
+        self.addCleanup(agent._booted.set)
+        host, guest = socket.socketpair()
+        self.addCleanup(host.close)
+        host.settimeout(10)
+        threading.Thread(target=agent.handle_conn, args=(guest,), daemon=True).start()
+        self.host, self.replies = host, host.makefile("rb")
+        self.addCleanup(self.replies.close)
+
+    def ask(self, req):
+        self.host.sendall((json.dumps(req) + "\n").encode())
+
+    def test_health_answers_and_exec_waits_for_the_flag(self):
+        self.ask({"op": "health"})
+        self.assertTrue(json.loads(self.replies.readline())["ok"])
+        made = os.path.join(self.tmp.name, "ran")
+        self.ask({"op": "exec", "argv": ["touch", made], "user": None})
+        time.sleep(0.3)
+        self.assertFalse(os.path.exists(made), "exec ran before the guest was up")
+        open(self.flag, "w").close()
+        self.assertEqual(json.loads(self.replies.readline())["exit"], 0)
+        self.assertTrue(os.path.exists(made))
+
+    def test_only_ops_that_need_no_booted_guest_are_early(self):
+        self.assertLessEqual(agent.EARLY_OPS, set(agent.OPS))
+        for op in ("exec", "exec_attach", "cmd_start", "put_file", "get_file", "file_list", "file_delete", "desktop"):
+            self.assertNotIn(op, agent.EARLY_OPS)
+
+    def test_a_boot_that_never_finishes_is_served_after_the_timeout(self):
+        with mock.patch.object(agent, "log") as log:
+            agent.wait_booted(self.flag, timeout=0.01)
+        log.assert_called_once()
+        self.assertTrue(agent._booted.is_set())
 
 
 class ManagedEnvSetupTest(unittest.TestCase):

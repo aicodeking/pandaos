@@ -103,6 +103,7 @@ COPY --from=boat-cli /boat /usr/local/bin/boat
 RUN ln -s boat /usr/local/bin/host \
  && chmod 0440 /etc/sudoers.d/dev && visudo -cf /etc/sudoers.d/dev \
  && chmod 755 /usr/local/lib/boat/boat-agent.py \
+ && python3 -I -c 'import py_compile as c; d = "/usr/local/lib/boat/"; h = c.PycInvalidationMode.CHECKED_HASH; c.compile(d + "boat-agent.py", d + "boat-agent.pyc", doraise=True, invalidation_mode=h); c.compile(d + "boat_ops.py", doraise=True, invalidation_mode=h)' \
  && chmod 0555 /usr/local/libexec/boat-ssh-authorize \
  && useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin boat-ssh \
  && install -d -m 755 -o root -g root /etc/boat \
@@ -113,10 +114,15 @@ RUN ln -s boat /usr/local/bin/host \
  && echo 'export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"' >> /home/dev/.profile \
  && printf '\nif [ -r /etc/boat/env ]; then . /etc/boat/env; fi\n' >> /etc/bash.bashrc \
  && mkdir -p /etc/systemd/network && ln -sf /dev/null /etc/systemd/network/99-default.link \
- && systemctl enable boat-managed-env.service boat-agent.service boat-growfs.service docker.service ssh.service \
+ && systemctl enable boat-managed-env.service boat-agent.service boat-growfs.service boat-booted.service docker.service ssh.service \
  && (systemctl disable ssh.socket 2>/dev/null || true) \
  && systemctl mask ssh.socket apt-daily.timer apt-daily-upgrade.timer motd-news.timer \
       e2scrub_reap.service systemd-networkd-wait-online.service cloud-init.target \
+ && systemctl mask modprobe@.service systemd-modules-load.service \
+ && mkdir -p /etc/systemd/system-generators \
+ && for g in bless-boot cryptsetup gpt-auto hibernate-resume integritysetup veritysetup; do \
+      test -x "/usr/lib/systemd/system-generators/systemd-$g-generator" \
+        && ln -s /dev/null "/etc/systemd/system-generators/systemd-$g-generator"; done \
  && systemctl set-default multi-user.target \
  && rm -f /etc/ssh/ssh_host_* && : > /etc/machine-id \
  && rm -rf /var/lib/apt/lists/* /var/cache/* /var/log/*.log /tmp/* /root/.npm /root/.cache /home/dev/.cache

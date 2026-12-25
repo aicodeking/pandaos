@@ -26,12 +26,12 @@ log() { printf '\033[1m==> %s\033[0m\n' "$*" >&2; }
 
 build_kernel() {
   local key cache
-  key=$( (echo "$KERNEL_VERSION $KERNEL_SHA256 $FC_COMMIT $FC_CONFIG_SHA256"; cat "$HERE/kernel/docker.config" "$HERE/kernel/fix-mballoc.sh") | sha256sum | cut -c1-16)
+  key=$( (echo "$KERNEL_VERSION $KERNEL_SHA256 $FC_COMMIT $FC_CONFIG_SHA256"; cat "$HERE"/kernel/*) | sha256sum | cut -c1-16)
   cache="$OUT/kernel-cache/vmlinux-$KERNEL_VERSION-$key"
   if [[ -f $cache ]]; then
     log "kernel: cached $cache"
   else
-    log "kernel: building linux $KERNEL_VERSION (Firecracker 6.1 config + kernel/docker.config)"
+    log "kernel: building linux $KERNEL_VERSION (Firecracker 6.1 config + kernel/docker.config + kernel/trim.config)"
     mkdir -p "$OUT/kernel-cache"
     docker run --rm -i -e KV="$KERNEL_VERSION" -e KSHA="$KERNEL_SHA256" \
       -e FC="$FC_COMMIT" -e FCSHA="$FC_CONFIG_SHA256" -e JOBS="$JOBS" \
@@ -47,17 +47,9 @@ echo "$FCSHA  fc.config" | sha256sum -c -
 tar -xJf linux.tar.xz && cd "linux-$KV"
 sh /frag/fix-mballoc.sh
 cp ../fc.config .config
-scripts/kconfig/merge_config.sh -m .config /frag/docker.config >/dev/null
+scripts/kconfig/merge_config.sh -m .config /frag/docker.config /frag/trim.config >/dev/null
 make olddefconfig >/dev/null
-missing=0
-for opt in $(grep -oE '^CONFIG_[A-Z0-9_]+' /frag/docker.config) CONFIG_VIRTIO_NET CONFIG_VIRTIO_BLK \
-    CONFIG_VIRTIO_VSOCKETS CONFIG_OVERLAY_FS CONFIG_FUSE_FS CONFIG_BRIDGE CONFIG_BRIDGE_NETFILTER \
-    CONFIG_VETH CONFIG_NF_NAT CONFIG_IP_NF_NAT CONFIG_NETFILTER_XT_MATCH_ADDRTYPE \
-    CONFIG_NETFILTER_XT_TARGET_MASQUERADE CONFIG_NFT_COMPAT CONFIG_MEMCG CONFIG_CGROUP_PIDS \
-    CONFIG_CGROUP_BPF CONFIG_USER_NS CONFIG_SECCOMP CONFIG_EXT4_FS CONFIG_IP_PNP CONFIG_DEVTMPFS_MOUNT; do
-  grep -q "^$opt=y" .config || { echo "kernel config gap: $opt" >&2; missing=1; }
-done
-[ "$missing" = 0 ]
+python3 /frag/check-config.py .config /frag/docker.config /frag/trim.config
 make -j"$JOBS" vmlinux >/dev/null
 cp .config /out/config-$KV
 cp vmlinux /out/vmlinux.tmp

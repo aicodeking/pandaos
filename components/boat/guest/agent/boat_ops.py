@@ -16,7 +16,6 @@ import json
 import os
 import pwd
 import re
-import secrets
 import select
 import shutil
 import signal
@@ -441,7 +440,7 @@ def supervise(cdir):
 def op_cmd_start(req, send, sp):
     """`sp` is the agent's resolved {argv, env, cwd, user, group, extra_groups}."""
     os.makedirs(CMD_ROOT, mode=0o700, exist_ok=True)
-    cmd_id = "c_" + secrets.token_hex(8)
+    cmd_id = "c_" + os.urandom(8).hex()
     cdir = os.path.join(CMD_ROOT, cmd_id)
     os.mkdir(cdir, 0o700)
     write_json(os.path.join(cdir, "spec.json"), dict(sp, log_segment=LOG_SEGMENT))

@@ -3,6 +3,8 @@ name: kernel-bench
 # Guest boot and host kernel experiments on KVM runners (bench/kernel/README.md).
 #   boot    cold create of main's guest image against this ref's, on one runner and one
 #           boatd, samples alternating; plus each guest's boot timeline (raw artifacts).
+#   hostab  one host kernel setting per job against PandaOS's current one: packed VMs compiling
+#           beside latency-sensitive execs. On dispatch, or a push whose message has [hostab].
 # Not a gate: a shared runner's numbers are for comparing two sides of one run only.
 on:
   workflow_dispatch:
@@ -13,6 +15,14 @@ on:
         default: main
       samples:
         description: "Cold creates per image"
+        type: number
+        default: 12
+      host_vars:
+        description: "Host settings to A/B (bench/kernel/hostab.py --var), JSON list"
+        type: string
+        default: '["aa","scx:scx_lavd","scx:scx_bpfland","thp:always","thp:never","mglru:0","mglru:ttl1000"]'
+      rounds:
+        description: "Paired rounds per host setting"
         type: number
         default: 12
   push:
@@ -29,6 +39,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  unit:
+    name: harness and config-check unit tests
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: python3 -B bench/kernel/test_kernel_bench.py
+      - run: shellcheck bench/kernel/*.sh components/boat/guest/build.sh
+      - run: cd components/boat/guest && python3 -B test_ssh_authorize.py
+      - run: cd components/boat/guest/agent && python3 -B -m unittest test_boat_agent
+
   guest:
     name: guest image (${{ matrix.side }})
     permissions:
@@ -79,6 +102,9 @@ jobs:
           components/boat/guest/build.sh rootfs slim >rootfs.log 2>&1 & r=$!
           wait $k || { tail -50 kernel.log; exit 1; }
           wait $r || { tail -50 rootfs.log; exit 1; }
+      - name: The kernel that ships has the options the guest needs
+        if: matrix.side == 'head'
+        run: cd components/boat/guest/kernel && python3 check-config.py "$OUT/vmlinux.config" docker.config trim.config
 
   boot:
     name: cold create A/B + boot timeline
@@ -145,4 +171,75 @@ jobs:
         with:
           name: boot
           path: out/boot
+          if-no-files-found: ignore
+
+  hostab:
+    name: host A/B ${{ matrix.var }}
+    needs: guest
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[hostab]')
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        var: ${{ fromJSON(inputs.host_vars || '["aa","scx:scx_lavd","scx:scx_bpfland","thp:always","thp:never","mglru:0","mglru:ttl1000"]') }}
+    env:
+      BENCH_WORK: /mnt/boatbench
+      BENCH_STATE: /var/lib/boatbench
+      VAR: ${{ matrix.var }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Disk, KVM, host kernel
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/guest-out && sudo chown "$(id -u):$(id -g)" /mnt/guest-out
+          sudo chmod 666 /dev/kvm
+          sudo swapoff -a   # server.nix's untrusted tenants: guest memory never goes to swap
+          uname -r; lscpu | grep -E 'Model name|^CPU\(s\)'
+          grep -E 'SCHED_CLASS_EXT|LRU_GEN|TRANSPARENT_HUGEPAGE' "/boot/config-$(uname -r)" || true
+          grep -H . /sys/kernel/mm/transparent_hugepage/{enabled,defrag} /sys/kernel/mm/lru_gen/{enabled,min_ttl_ms} /sys/kernel/sched_ext/state || true
+      - uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            /mnt/guest-out/vmlinux
+            /mnt/guest-out/vmlinux.config
+            /mnt/guest-out/rootfs-slim.ext4.zst
+          key: ${{ needs.guest.outputs.head }}
+          fail-on-cache-miss: true
+      - run: zstd -q -d --rm /mnt/guest-out/rootfs-slim.ext4.zst
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: components/boat/boatd/go.mod
+          cache: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+        if: startsWith(matrix.var, 'scx:')
+      - name: scx from the nixpkgs this repo locks
+        if: startsWith(matrix.var, 'scx:')
+        run: |
+          rev=$(jq -r .nodes.nixpkgs.locked.rev flake.lock)
+          scx=$(nix build --no-link --print-out-paths "github:NixOS/nixpkgs/$rev#scx.rustscheds")
+          echo "$scx/bin" >>"$GITHUB_PATH"; "$scx/bin/${VAR#scx:}" --version
+      - name: A/B
+        env:
+          ROUNDS: ${{ inputs.rounds || 12 }}
+        run: |
+          bench/boatbench/stack.sh up /mnt/guest-out
+          . "$BENCH_WORK/env"
+          args=()
+          case $VAR in mglru:*) fallocate -l 24G /mnt/stream.bin; args=(--read-file /mnt/stream.bin) ;; esac
+          python3 bench/kernel/hostab.py --var "$VAR" --rounds "$ROUNDS" --out out/hostab "${args[@]}"
+          python3 bench/kernel/hostab.py --report --out out/hostab | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Logs on failure
+        if: failure()
+        run: sudo tail -n 40 "$BENCH_WORK/boatd.log"; tail -n 40 /tmp/scx.log || true
+      - id: name
+        if: always()
+        run: echo "name=hostab-${VAR//:/-}" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: ${{ steps.name.outputs.name }}
+          path: out/hostab
           if-no-files-found: ignore

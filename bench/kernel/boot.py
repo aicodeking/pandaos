@@ -22,18 +22,22 @@ GUEST_TIMES = r"""
 systemctl show -p KernelTimestampMonotonic -p UserspaceTimestampMonotonic -p GeneratorsStartTimestampMonotonic \
   -p GeneratorsFinishTimestampMonotonic -p UnitsLoadStartTimestampMonotonic -p UnitsLoadFinishTimestampMonotonic
 systemctl show boat-agent.service -p ExecMainStartTimestampMonotonic
-echo "AgentReady=$(journalctl -b -u boat-agent.service -o json --output-fields=MESSAGE --no-pager | grep -m1 'listening on' \
-  | sed -E 's/.*"__MONOTONIC_TIMESTAMP":"([0-9]+)".*/\1/')"
+echo "AgentReady=$(journalctl -m _BOOT_ID=$(tr -d - </proc/sys/kernel/random/boot_id) -u boat-agent.service -o short-monotonic --no-pager \
+  | sed -n -E '/listening on/{s/^\[ *([0-9]+)\.([0-9]+)\].*/\1\2/p;q}')"
+echo "BasicTarget=$(systemctl show basic.target -p ActiveEnterTimestampMonotonic --value)"
+echo "Grown=$(systemctl show boat-growfs.service -p ActiveEnterTimestampMonotonic --value)"
 """
 RAW = {
     "dmesg.txt": "dmesg",
     "systemd-analyze.txt": "systemd-analyze; systemd-analyze critical-chain boat-agent.service; systemd-analyze critical-chain; true",
     "blame.txt": "systemd-analyze blame",
     "plot.svg": "systemd-analyze plot",
-    "journal.txt": "journalctl -b -o short-monotonic --no-pager",
+    "journal.txt": "journalctl -m _BOOT_ID=$(tr -d - </proc/sys/kernel/random/boot_id) -o short-monotonic --no-pager",
+    "ext4.txt": "dumpe2fs -h /dev/vda 2>/dev/null; cat /proc/diskstats",
     "cmdline.txt": "cat /proc/cmdline; uname -a; free -m",
 }
-PHASES = ["ready_s", "create_s", "agent_ms", "boot_ms", "identity_ms", "kernel_ms", "agent_start_ms", "agent_ready_ms"]
+PHASES = ["ready_s", "create_s", "agent_ms", "boot_ms", "identity_ms", "kernel_ms", "generators_start_ms", "units_loaded_ms",
+          "agent_start_ms", "agent_ready_ms", "basic_target_ms", "disk_grown_ms"]
 
 
 def settle(bd, vm):
@@ -43,7 +47,9 @@ def settle(bd, vm):
 def guest_times(bd, vm):
     out = bd.exec(vm, ["sh", "-c", GUEST_TIMES], user="root")
     t = {k: int(v) for k, v in re.findall(r"^(\w+)=(\d+)$", out, re.M)}
-    ms = {"kernel_ms": "UserspaceTimestampMonotonic", "agent_start_ms": "ExecMainStartTimestampMonotonic", "agent_ready_ms": "AgentReady"}
+    ms = {"kernel_ms": "UserspaceTimestampMonotonic", "agent_start_ms": "ExecMainStartTimestampMonotonic", "agent_ready_ms": "AgentReady",
+          "generators_start_ms": "GeneratorsStartTimestampMonotonic", "units_loaded_ms": "UnitsLoadFinishTimestampMonotonic",
+          "basic_target_ms": "BasicTarget", "disk_grown_ms": "Grown"}
     return {k: round(t[v] / 1000, 1) for k, v in ms.items() if v in t}
 
 

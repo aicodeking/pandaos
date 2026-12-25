@@ -1,0 +1,14 @@
+[Unit]
+Description=Let boat-agent run tenant work (basic.target reached, root disk grown)
+# basic.target: /tmp emptied, sysctls set, docker.sock listening. Wants, not Requires: a
+# failed resize must not lock the tenant out.
+Wants=boat-growfs.service
+After=basic.target boat-growfs.service boat-managed-env.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/touch /run/boat/booted
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
