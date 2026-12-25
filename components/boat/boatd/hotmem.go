@@ -26,7 +26,7 @@ const (
 	hotMemFiles = 8         // merged files at most: they pin deleted files' disk space
 	hotMemDepth = 6         // layers of one file at most
 	hotMemBytes = 256 << 20 // of diffs per merged file
-	hotMemParts = 16 << 10  // ranges per merged file: each is a mapping of the pager (max_map_count)
+	hotMemParts = 64 << 10  // ranges per merged file
 )
 
 // memLayer is a file that gave a merged memory file the content of ranges, at the same

@@ -85,11 +85,11 @@ func (p realProcs) StartPager(v VM, root string, ws []pageRange, layers []*memLa
 		return 0, err
 	}
 	defer faults.Close()
-	in, extra := pagerInput{WS: ws}, []*os.File{sock, mem, faults}
+	extra := []*os.File{sock, mem, faults}
 	for _, l := range layers {
-		in.Layers, extra = append(in.Layers, l.ranges), append(extra, l.f)
+		extra = append(extra, l.f)
 	}
-	stdin, err := json.Marshal(in)
+	stdin, err := packRanges(ws, layers)
 	if err != nil {
 		return 0, err
 	}
@@ -130,7 +130,7 @@ type guestRegion struct {
 }
 
 // runPager is the pager process: fd 3 listens, fd 4 is the memory file, fd 5 logs the
-// faults, fds from 6 are the layers, stdin has a pagerInput (no working set: only record).
+// faults, fds from 6 are the layers, stdin has packRanges (no working set: only record).
 // args: VM ID (so that its cmdline names the VM, see Alive), VMM pid, uid.
 func runPager(args []string) error {
 	if len(args) != 3 {
@@ -148,25 +148,30 @@ func runPager(args []string) error {
 	} else if e != 0 {
 		return fmt.Errorf("pidfd_open: %w", e)
 	}
-	var in pagerInput
-	if err := json.NewDecoder(io.LimitReader(os.Stdin, wsMaxFile)).Decode(&in); err != nil {
-		return fmt.Errorf("working set: %w", err)
-	}
-	ws := in.WS
-	var layers []*memLayer
-	for i, r := range in.Layers {
-		layers = append(layers, &memLayer{os.NewFile(uintptr(pagerFirstLayer+i), "layer"), r})
-	}
-	mem, err := mapMemory(os.NewFile(4, memFile), layers)
+	in, err := io.ReadAll(io.LimitReader(os.Stdin, wsMaxFile))
 	if err != nil {
 		return err
 	}
+	lists, err := unpackRanges(in)
+	if err != nil {
+		return err
+	}
+	ws := lists[0]
+	var layers []*memLayer
+	for i, r := range lists[1:] {
+		layers = append(layers, &memLayer{os.NewFile(uintptr(pagerFirstLayer+i), "layer"), r})
+	}
+	mem, err := mapMemFile(os.NewFile(4, memFile))
+	if err != nil {
+		return err
+	}
+	src := newMemSource(mem, layers)
 	setup := time.Since(t0)
 	uffd, regions, err := acceptVMM(3, int(vmmFD), uid)
 	if err != nil || uffd < 0 {
 		return err
 	}
-	p, err := newPager(uffd, regions, mem)
+	p, err := newPager(uffd, regions, src)
 	if err != nil {
 		return err
 	}
@@ -177,54 +182,90 @@ func runPager(args []string) error {
 	return p.serve(int(vmmFD), ws)
 }
 
-// pagerInput is what boatd tells the pager on stdin.
-type pagerInput struct {
-	WS     []pageRange   `json:"ws"`
-	Layers [][]pageRange `json:"layers,omitempty"` // bottom first; their files are the fds from pagerFirstLayer
-}
-
-// mapMemory maps the memory file, with each layer's ranges mapped over it from the layer's
-// file: the same bytes, but in the page cache already.
-func mapMemory(f *os.File, layers []*memLayer) ([]byte, error) {
-	plain, err := syscall.Dup(int(f.Fd()))
-	if err != nil {
-		return nil, err
+// packRanges is what the pager reads from stdin: the working set, then each layer's
+// ranges, bottom first. Their files are the fds from pagerFirstLayer.
+func packRanges(ws []pageRange, layers []*memLayer) (out []byte, err error) {
+	lists := [][]pageRange{ws}
+	for _, l := range layers {
+		lists = append(lists, l.ranges)
 	}
-	mem, err := mapMemFile(f)
-	if err == nil {
-		if lerr := mapLayers(mem, layers); lerr != nil {
-			log.Printf("memory layers: %v", lerr)
-			syscall.Munmap(mem)
-			mem, err = mapMemFile(os.NewFile(uintptr(plain), memFile))
-			plain = -1
+	for _, l := range lists {
+		out = binary.NativeEndian.AppendUint64(out, uint64(len(l)))
+		if out, err = binary.Append(out, binary.NativeEndian, l); err != nil {
+			return nil, err
 		}
 	}
-	if plain >= 0 {
-		syscall.Close(plain)
-	}
-	return mem, err
+	return out, nil
 }
 
-func mapLayers(mem []byte, layers []*memLayer) error {
-	page := int64(os.Getpagesize())
-	for _, l := range layers {
-		defer l.f.Close()
-		st, err := l.f.Stat()
+func unpackRanges(b []byte) (lists [][]pageRange, err error) {
+	const size = 16
+	for len(b) > 0 {
+		if len(b) < 8 || binary.NativeEndian.Uint64(b) > uint64(len(b)-8)/size {
+			return nil, errors.New("truncated ranges")
+		}
+		l := make([]pageRange, binary.NativeEndian.Uint64(b))
+		n, err := binary.Decode(b[8:], binary.NativeEndian, l)
+		if err != nil {
+			return nil, err
+		}
+		lists, b = append(lists, l), b[8+n:]
+	}
+	if len(lists) == 0 {
+		return nil, errors.New("no working set")
+	}
+	return lists, nil
+}
+
+// memSource is the memory file, and for each page the topmost layer that gave it: the
+// same bytes, but in the page cache already.
+type memSource struct {
+	files [][]byte // the memory file, then the layers
+	from  []uint8  // by page: index into files
+	page  uint64
+}
+
+func newMemSource(mem []byte, layers []*memLayer) *memSource {
+	page := uint64(os.Getpagesize())
+	s := &memSource{files: [][]byte{mem}, from: make([]uint8, (uint64(len(mem))+page-1)/page), page: page}
+	if err := s.addLayers(layers); err != nil {
+		log.Printf("memory layers: %v", err)
+		clear(s.from)
+	}
+	return s
+}
+
+func (s *memSource) addLayers(layers []*memLayer) error {
+	if len(layers) > 255 {
+		return fmt.Errorf("%d layers", len(layers))
+	}
+	page := int64(s.page)
+	for i, l := range layers {
+		f, err := mapMemFile(l.f)
 		if err != nil {
 			return err
 		}
-		size := min(int64(len(mem)), st.Size())
+		s.files = append(s.files, f)
+		size := int64(min(len(f), len(s.files[0])))
 		for _, r := range l.ranges {
 			if r[0] < 0 || r[1] <= 0 || (r[0]|r[1])%page != 0 || r[0] > size || r[1] > size-r[0] {
 				return fmt.Errorf("range %v of a file of %d bytes", r, size)
 			}
-			if _, _, e := syscall.Syscall6(syscall.SYS_MMAP, uintptr(unsafe.Pointer(&mem[r[0]])), uintptr(r[1]),
-				syscall.PROT_READ, syscall.MAP_PRIVATE|syscall.MAP_FIXED, l.f.Fd(), uintptr(r[0])); e != 0 {
-				return fmt.Errorf("mapping %v: %w", r, e)
+			for p := r[0] / page; p < (r[0]+r[1])/page; p++ {
+				s.from[p] = uint8(i + 1)
 			}
 		}
 	}
 	return nil
+}
+
+// run is the start of [off, off+length) that lies in one file.
+func (s *memSource) run(off, length uint64) []byte {
+	n, end, from := s.page, length, s.from[off/s.page]
+	for n < end && s.from[(off+n)/s.page] == from {
+		n += s.page
+	}
+	return s.files[from][off:][:min(n, end)]
 }
 
 func mapMemFile(f *os.File) ([]byte, error) {
@@ -301,7 +342,7 @@ func waitReadable(fd, vmmFD int) (gone bool, err error) {
 type pager struct {
 	uffd    int
 	regions []guestRegion
-	mem     []byte
+	mem     *memSource
 	page    uint64
 	cluster uint64      // copied around a fault
 	die     func(error) // the guest cannot go on
@@ -315,8 +356,8 @@ type pager struct {
 	buf     []byte
 }
 
-func newPager(uffd int, regions []guestRegion, mem []byte) (*pager, error) {
-	page, size := uint64(os.Getpagesize()), uint64(len(mem))
+func newPager(uffd int, regions []guestRegion, mem *memSource) (*pager, error) {
+	page, size := mem.page, uint64(len(mem.files[0]))
 	for _, r := range regions { // from the VMM: never trusted to stay within our file
 		if r.Size == 0 || r.Offset > size || r.Size > size-r.Offset || (r.Base|r.Size|r.Offset)%page != 0 || r.Base+r.Size < r.Base {
 			return nil, fmt.Errorf("guest region %+v does not fit a memory file of %d bytes", r, size)
@@ -486,7 +527,18 @@ func (p *pager) serveFault(addr uint64) syscall.Errno {
 // fill gives length bytes at offset at of r their content: the file's, or zeros once the
 // guest gave them back.
 func (p *pager) fill(r guestRegion, at, length uint64) syscall.Errno {
-	src := p.mem[r.Offset+at:][:length]
+	for end := at + length; at < end; {
+		src := p.mem.run(r.Offset+at, end-at)
+		if e := p.fillFrom(r, at, src); e != 0 {
+			return e
+		}
+		at += uint64(len(src))
+	}
+	return 0
+}
+
+func (p *pager) fillFrom(r guestRegion, at uint64, src []byte) syscall.Errno {
+	length := uint64(len(src))
 	// Reads the pages from the disk before mu is taken. An error shows again in the copy.
 	syscall.Syscall(syscall.SYS_MADVISE, uintptr(unsafe.Pointer(&src[0])), uintptr(length), madvPopulateRead)
 	for {

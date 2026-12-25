@@ -92,7 +92,7 @@ func TestPagerServesARealGuest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := newPager(got, regions, mem)
+	p, err := newPager(got, regions, newMemSource(mem, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestPagerServesARealGuest(t *testing.T) {
 
 func TestPagerRefusesALayoutOutsideItsFile(t *testing.T) {
 	page := uint64(os.Getpagesize())
-	mem := make([]byte, 4*page)
+	mem := newMemSource(make([]byte, 4*page), nil)
 	for _, r := range []guestRegion{{page, 5 * page, 0}, {page, page, 4 * page}, {page, page, ^uint64(0) - page + 1}, {page, 0, 0}, {page + 1, page, 0}, {^uint64(0) - page + 1, 2 * page, 0}} {
 		if _, err := newPager(-1, []guestRegion{r}, mem); err == nil {
 			t.Errorf("accepted %+v", r)
@@ -154,8 +154,8 @@ func TestStartPagerNeedsTheVMsCgroup(t *testing.T) {
 	}
 }
 
-// What the pager maps is the memory file, read from the layers where they have it.
-func TestPagerMapsTheLayers(t *testing.T) {
+// What the pager copies is the memory file, read from the layers where they have it.
+func TestPagerReadsTheLayers(t *testing.T) {
 	rnd := rand.New(rand.NewSource(3))
 	m, v := hotVM(t, rnd)
 	for range 3 {
@@ -166,39 +166,54 @@ func TestPagerMapsTheLayers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	open := func() (*os.File, []*memLayer) { // the pager closes its own descriptors
-		f, err := os.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+	source := func(spoil func([]*memLayer)) *memSource {
 		var ls []*memLayer
-		for _, l := range layersOf(m, path) {
+		for _, l := range layersOf(m, path) { // the pager closes its own descriptors
 			fd, err := syscall.Dup(int(l.f.Fd()))
 			if err != nil {
 				t.Fatal(err)
 			}
 			ls = append(ls, &memLayer{os.NewFile(uintptr(fd), "layer"), l.ranges})
 		}
-		return f, ls
+		if len(ls) != 4 {
+			t.Fatalf("%d layers", len(ls))
+		}
+		spoil(ls)
+		packed, err := packRanges([]pageRange{{1, 2}}, ls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lists, err := unpackRanges(packed)
+		if err != nil || len(lists) != 5 || lists[0][0] != (pageRange{1, 2}) {
+			t.Fatalf("unpacked %v: %v", lists, err)
+		}
+		if _, err := unpackRanges(packed[:len(packed)-1]); err == nil {
+			t.Fatal("accepted truncated ranges")
+		}
+		for i, l := range ls {
+			l.ranges = lists[i+1]
+		}
+		return newMemSource(append([]byte(nil), want...), ls)
 	}
-	f, layers := open()
-	if len(layers) != 4 {
-		t.Fatalf("%d layers", len(layers))
+	read := func(s *memSource) (got []byte, runs int) {
+		for off := 0; off < len(want); runs++ {
+			b := s.run(uint64(off), uint64(len(want)-off))
+			got, off = append(got, b...), off+len(b)
+		}
+		return got, runs
 	}
-	got, err := mapMemory(f, layers)
-	if err != nil || !bytes.Equal(got, want) {
-		t.Fatalf("the mapped layers differ from the file: %v", err)
+	s := source(func([]*memLayer) {})
+	if got, runs := read(s); !bytes.Equal(got, want) || runs < 20 {
+		t.Fatalf("the layers differ from the file, or were not read (%d runs)", runs)
 	}
-	maps, err := os.ReadFile("/proc/self/maps")
-	if err != nil {
-		t.Fatal(err)
+	clear(s.files[0]) // the base covers every page: nothing comes from the file itself
+	if got, _ := read(s); !bytes.Equal(got, want) {
+		t.Fatal("read the cold file")
 	}
-	if n := bytes.Count(maps, []byte(snapDiff+" (deleted)")); n < 20 {
-		t.Fatalf("%d mappings of the diffs", n)
-	}
-	f, layers = open() // a layer that does not fit: the plain file
-	layers[2].ranges = []pageRange{{0, int64(len(want)) + int64(os.Getpagesize())}}
-	if got, err = mapMemory(f, layers); err != nil || !bytes.Equal(got, want) {
-		t.Fatalf("no fallback to the file: %v", err)
+	s = source(func(ls []*memLayer) { // a layer that does not fit: the plain file
+		ls[2].ranges = []pageRange{{0, int64(len(want)) + int64(os.Getpagesize())}}
+	})
+	if got, runs := read(s); !bytes.Equal(got, want) || runs != 1 {
+		t.Fatalf("no fallback to the file: %d runs", runs)
 	}
 }
