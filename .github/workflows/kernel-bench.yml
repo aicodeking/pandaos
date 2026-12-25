@@ -20,7 +20,7 @@ on:
       host_vars:
         description: "Host settings to A/B (bench/kernel/hostab.py --var), JSON list"
         type: string
-        default: '["aa","scx:scx_lavd","scx:scx_bpfland","thp:always","thp:never","mglru:0","mglru:ttl1000"]'
+        default: '["aa","scx:scx_bpfland","thp:always","thp:never","mglru:0","mglru:ttl1000"]'
       rounds:
         description: "Paired rounds per host setting"
         type: number
@@ -189,7 +189,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        var: ${{ fromJSON(inputs.host_vars || '["aa","scx:scx_lavd","scx:scx_bpfland","thp:always","thp:never","mglru:0","mglru:ttl1000"]') }}
+        var: ${{ fromJSON(inputs.host_vars || '["aa","scx:scx_bpfland","thp:always","thp:never","mglru:0","mglru:ttl1000"]') }}
     env:
       BENCH_WORK: /mnt/boatbench
       BENCH_STATE: /var/lib/boatbench
@@ -233,7 +233,7 @@ jobs:
           bench/boatbench/stack.sh up /mnt/guest-out
           . "$BENCH_WORK/env"
           args=()
-          case $VAR in mglru:*) fallocate -l 24G /mnt/stream.bin; args=(--read-file /mnt/stream.bin) ;; esac
+          case $VAR in mglru:*) fallocate -l 24G /mnt/guest-out/stream.bin; args=(--read-file /mnt/guest-out/stream.bin) ;; esac
           python3 bench/kernel/hostab.py --var "$VAR" --rounds "$ROUNDS" --out out/hostab "${args[@]}"
           python3 bench/kernel/hostab.py --report --out out/hostab | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Logs on failure

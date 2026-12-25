@@ -80,7 +80,11 @@ class Scx:
         if on and not self.proc:
             self.proc = subprocess.Popen(["sudo", "env", "PATH=" + os.environ["PATH"], self.name],
                                          stdout=open("/tmp/scx.log", "ab"), stderr=subprocess.STDOUT, start_new_session=True)
-            wait_for(lambda: read(SCX + "state") == "enabled", self.name + " did not start: " + read("/tmp/scx.log")[-800:])
+            try:
+                wait_for(lambda: read(SCX + "state") == "enabled", self.name)
+            except TimeoutError:
+                self.proc = None
+                raise SystemExit("%s does not start on %s: %s" % (self.name, os.uname().release, read("/tmp/scx.log")[-300:]))
         elif not on and self.proc:
             self.stop("INT")
 

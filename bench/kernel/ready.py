@@ -34,7 +34,7 @@ echo "disk $dev fs $fs"
 """
 # The agent forgets that the guest was up, and the flag comes back only after HOLD_S.
 UNBOOT = """systemd-run -q --on-active=%d --timer-property=AccuracySec=10ms touch /run/boat/booted
-rm /run/boat/booted; systemd-run -q --on-active=0.2 systemctl restart boat-agent.service""" % HOLD_S
+rm /run/boat/booted; systemd-run -q --on-active=0.2 --timer-property=AccuracySec=10ms systemctl restart boat-agent.service""" % HOLD_S
 
 
 def main():
@@ -73,7 +73,7 @@ def main():
             probe("fresh boot", post(vm, "start", {"fresh_boot": True}))
         t = time.monotonic()
         bd.exec(vm["id"], ["sh", "-ec", UNBOOT], user="root")
-        time.sleep(1)  # the agent is back, holding
+        time.sleep(2)  # the agent is back, holding
         probe("fork of a guest still booting", fork(vm, "ready-held"))
         held = time.monotonic() - t
         results.append({"case": "that exec was held", "ok": held >= HOLD_S - 1, "exec_s": round(held, 3), "detail": "flag after %d s" % HOLD_S})
