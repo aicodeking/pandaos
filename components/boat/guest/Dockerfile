@@ -9,11 +9,6 @@ FROM golang:1.25-bookworm@sha256:3b4a11519ad929d1e1d261a12cff056f0c85b735253d7d8
 COPY --from=cli . /src
 RUN cd /src && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o /boat .
 
-# The guest agent: a static binary, so a restored VM does not page an interpreter back in.
-FROM golang:1.25-bookworm@sha256:3b4a11519ad929d1e1d261a12cff056f0c85b735253d7d861346b9c6f8b36437 AS boat-agent
-COPY agent/go.mod agent/*.go /src/
-RUN cd /src && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o /boat-agent .
-
 # Ruby for the full image, built from the release tarball (no official binary
 # for Linux; Ubuntu 24.04 ships 3.2). Only /opt/ruby is copied into `full`.
 FROM ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 AS ruby-build
@@ -104,12 +99,10 @@ COPY rootfs/ /
 COPY agent/boat-agent.py agent/boat_ops.py /usr/local/lib/boat/
 COPY ssh-authorize.py /usr/local/libexec/boat-ssh-authorize
 COPY --from=boat-cli /boat /usr/local/bin/boat
-COPY --from=boat-agent /boat-agent /usr/local/lib/boat/boat-agent
 
 RUN ln -s boat /usr/local/bin/host \
  && chmod 0440 /etc/sudoers.d/dev && visudo -cf /etc/sudoers.d/dev \
  && chmod 755 /usr/local/lib/boat/boat-agent.py \
- && sed -i 's|^ExecStart=.*|ExecStart=/usr/local/lib/boat/boat-agent|' /etc/systemd/system/boat-agent.service \
  && python3 -I -c 'import py_compile as c; d = "/usr/local/lib/boat/"; h = c.PycInvalidationMode.CHECKED_HASH; c.compile(d + "boat-agent.py", d + "boat-agent.pyc", doraise=True, invalidation_mode=h); c.compile(d + "boat_ops.py", doraise=True, invalidation_mode=h)' \
  && chmod 0555 /usr/local/libexec/boat-ssh-authorize \
  && useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin boat-ssh \
