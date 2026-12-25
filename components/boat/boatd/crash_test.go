@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -246,5 +247,19 @@ func keepsData(t *testing.T, m *Manager, id string) {
 	raw, _, err := a.recv()
 	if want := base64.StdEncoding.EncodeToString([]byte("keep")); err != nil || !strings.Contains(string(raw), want) {
 		t.Fatalf("guest data after the crash: %s %v", raw, err)
+	}
+}
+
+// A ruleset that does not load must not leave the netns built beside it, nor start a VMM.
+func TestFailedFenceLeavesNoNetns(t *testing.T) {
+	m, h := newTestManager(t, nil)
+	h.nftErr = errors.New("nft refuses")
+	if _, err := m.Create(context.Background(), CreateReq{Team: "t"}); err == nil {
+		t.Fatal("a VM booted without its rules")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if live := liveNetns(h.cmds); len(live) != 0 || h.starts != 0 {
+		t.Fatalf("netns left %v, VMMs started %d", live, h.starts)
 	}
 }

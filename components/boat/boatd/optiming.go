@@ -40,13 +40,18 @@ func startOp(ctx context.Context, op string) (context.Context, func(id string, e
 // stage records how long a stage took since t0 and returns now, the next one's t0.
 func stage(ctx context.Context, name string, t0 time.Time) time.Time {
 	now := time.Now()
+	stageTook(ctx, name, now.Sub(t0))
+	return now
+}
+
+// stageTook records a stage that was timed elsewhere, e.g. beside another one.
+func stageTook(ctx context.Context, name string, d time.Duration) {
 	if t, ok := ctx.Value(opTimerKey{}).(*opTimer); ok {
-		t.add(name, now.Sub(t0))
+		t.add(name, d)
 		if t.at != nil {
 			t.at(name)
 		}
 	}
-	return now
 }
 
 func (t *opTimer) add(name string, d time.Duration) {

@@ -349,19 +349,12 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, restore, syncBefore bo
 		if err != nil {
 			return v, err
 		}
-		if err := m.syncNet(); err != nil { // anti-spoof and quarantine rules are in force before its first frame
-			return v, err
-		}
 	}
-
-	t = stage(ctx, "fence", t)
-
 	uid, gid := m.ids(v)
 	m.markConntrackDirty(v.IP, v.IPv6, v.PublicIP)
-	if err := addVMNet(m.cfg, m.run, v, uid, gid); err != nil {
+	if err := m.fenceAndWire(ctx, v, uid, gid, syncBefore, t); err != nil {
 		return v, err
 	}
-	stage(ctx, "vmnet", t)
 	root := m.root(v.ID)
 	os.Remove(filepath.Join(root, apiSock))
 	os.Remove(filepath.Join(root, vsockUDS))
