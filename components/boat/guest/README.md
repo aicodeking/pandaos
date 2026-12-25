@@ -59,7 +59,8 @@ option or a line of either fragment did not take effect. Its list includes the s
 options, so a trim cannot drop one unnoticed.
 
 `trim.config` sets `swiotlb=noforce` in the built-in command line (no Firecracker device
-needs the 64 MiB bounce buffer the kernel otherwise zeroes at boot), creates no loop
+needs the 64 MiB bounce buffer the kernel otherwise zeroes at boot) and dentry and inode hash
+tables of 3 MiB (an 8 GiB guest gets 12 by default, also zeroed at boot), creates no loop
 devices up front (`losetup -f` still makes them), has no virtual terminals (`/dev/tty1`; there
 is no display, the console is `ttyS0`), no memory hotplug and no in-kernel Diffie-Hellman,
 and leaves out bpfilter, whose helper needs a module loader.

@@ -40,9 +40,9 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq && apt-get install -y -qq --no-install-recommends \
   build-essential flex bison bc libelf-dev libssl-dev curl ca-certificates xz-utils python3 >/dev/null
 cd /tmp
-curl -fsSLo linux.tar.xz "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KV.tar.xz"
+curl --retry 5 -fsSLo linux.tar.xz "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KV.tar.xz"
 echo "$KSHA  linux.tar.xz" | sha256sum -c -
-curl -fsSLo fc.config "https://raw.githubusercontent.com/firecracker-microvm/firecracker/$FC/resources/guest_configs/microvm-kernel-ci-x86_64-6.1.config"
+curl --retry 5 -fsSLo fc.config "https://raw.githubusercontent.com/firecracker-microvm/firecracker/$FC/resources/guest_configs/microvm-kernel-ci-x86_64-6.1.config"
 echo "$FCSHA  fc.config" | sha256sum -c -
 tar -xJf linux.tar.xz && cd "linux-$KV"
 sh /frag/fix-mballoc.sh
@@ -154,7 +154,7 @@ fetch() {
   local url=${BOAT_GUEST_RELEASE_URL:?set BOAT_GUEST_RELEASE_URL to a release download base URL}
   local line sum f fetched=0
   log "fetch: $url"
-  curl -fsSLo "$OUT/SHA256SUMS" "$url/SHA256SUMS"
+  curl --retry 5 -fsSLo "$OUT/SHA256SUMS" "$url/SHA256SUMS"
   while IFS= read -r line || [[ -n $line ]]; do
     [[ -z $line ]] && continue
     read -r sum f <<< "$line"
@@ -169,7 +169,7 @@ fetch() {
         return 1
         ;;
     esac
-    curl -fsSLo "$OUT/$f" -- "$url/$f"
+    curl --retry 5 -fsSLo "$OUT/$f" -- "$url/$f"
     fetched=$((fetched + 1))
   done < "$OUT/SHA256SUMS"
   if (( fetched == 0 )); then

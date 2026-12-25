@@ -73,6 +73,22 @@ def disk(bd, vm):
     return round(1024 / min(secs["w"])), round(1024 / min(secs["r"]))
 
 
+def stat_ms(bd, vm):
+    """Milliseconds to stat 200,000 cached files, best of 5: shows a dentry or inode hash table that is too small."""
+    return float(bd.exec(vm, ["python3", "-c", """import os, shutil, time
+d = "/root/.kbstat"
+names = ["%s/%d/%d" % (d, i, j) for i in range(100) for j in range(2000)]
+for i in range(100): os.makedirs("%s/%d" % (d, i))
+for n in names: os.close(os.open(n, os.O_CREAT | os.O_WRONLY))
+best = 1e9
+for _ in range(5):
+    t = time.monotonic()
+    for n in names: os.stat(n)
+    best = min(best, time.monotonic() - t)
+shutil.rmtree(d)
+print(best * 1000)"""], user="root"))
+
+
 def quiet(timeout=120):
     """Seconds waited until the host was over 90% idle for a second: setup and deletes run on after they return."""
     def ticks():
@@ -109,6 +125,7 @@ def sample(bd, image, i, idle_s):
             lat.append((time.monotonic() - t) * 1000)
         row["exec_ms"] = [round(x, 3) for x in lat]
         row["disk_write_mib_s"], row["disk_read_mib_s"] = disk(bd, vm)
+        row["stat_200k_ms"] = round(stat_ms(bd, vm), 1)
     bd.delete(vm)
     return row
 
@@ -169,7 +186,7 @@ def report(rows, images):
     for image in images:
         mine = [r for r in rows if r["image"] == image]
         out[image] = {p: summary([r[p] for r in mine if p in r]) for p in PHASES if any(p in r for r in mine)}
-        for k in ("idle_rss_mib", "disk_write_mib_s", "disk_read_mib_s"):
+        for k in ("idle_rss_mib", "disk_write_mib_s", "disk_read_mib_s", "stat_200k_ms"):
             vals = [r[k] for r in mine if r.get(k)]
             if vals:
                 out[image][k] = summary(vals)
@@ -205,7 +222,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--images", default="base,head")
     ap.add_argument("--samples", type=int, default=12)
-    ap.add_argument("--idle-samples", type=int, default=3, help="samples that also measure idle RSS, exec latency and disk throughput")
+    ap.add_argument("--idle-samples", type=int, default=10, help="samples that also measure idle RSS, exec latency, disk throughput and stat")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     images = a.images.split(",")
