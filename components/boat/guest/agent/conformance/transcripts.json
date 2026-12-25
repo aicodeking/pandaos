@@ -535,7 +535,9 @@
     "send": {
      "op": "exec",
      "argv": [
-      "env"
+      "sh",
+      "-c",
+      "env | sort"
      ],
      "env": {
       "A": "1",
@@ -1135,7 +1137,9 @@
     "send": {
      "op": "exec",
      "argv": [
-      "env"
+      "sh",
+      "-c",
+      "env | sort"
      ],
      "trusted_root_exec": true,
      "user": "root"
@@ -1645,14 +1649,6 @@
      "op": "set_env",
      "vars": {
       "a b": "1"
-     }
-    }
-   },
-   {
-    "send": {
-     "op": "set_env",
-     "vars": {
-      "x\n": "1"
      }
     }
    },
@@ -2236,7 +2232,7 @@
     }
    },
    {
-    "sh": "hostname; cat /etc/hostname /etc/hosts /etc/resolv.conf /etc/boat/identity.json | tr -d ' '; stat -c '%a %n' /etc/hostname /etc/hosts /etc/resolv.conf /etc/machine-id /etc/boat/identity.json /etc/ssh/ssh_host_*; ip -br link show eth0; ip -br addr show eth0 scope global; ip route; ip -6 route show default; grep -Ec '^[0-9a-f]{32}$' /etc/machine-id; cut -d' ' -f1 /etc/ssh/ssh_host_*.pub; ls -A /etc/ssh | grep boat; for k in ed25519 ecdsa; do ssh-keygen -y -f /etc/ssh/ssh_host_${k}_key | cut -d' ' -f1,2 | cmp - /etc/ssh/ssh_host_${k}_key.pub >/dev/null 2>&1; ssh-keygen -y -f /etc/ssh/ssh_host_${k}_key >/dev/null && echo valid; done"
+    "sh": "hostname; cat /etc/hostname /etc/hosts /etc/resolv.conf | tr -d ' '; python3 -m json.tool --sort-keys /etc/boat/identity.json; stat -c '%a %n' /etc/hostname /etc/hosts /etc/resolv.conf /etc/machine-id /etc/boat/identity.json /etc/ssh/ssh_host_*; ip -br link show eth0; ip -br addr show eth0 scope global; ip route; ip -6 route show default; grep -Ec '^[0-9a-f]{32}$' /etc/machine-id; cut -d' ' -f1 /etc/ssh/ssh_host_*.pub; ls -A /etc/ssh | grep boat; for k in ed25519 ecdsa; do ssh-keygen -y -f /etc/ssh/ssh_host_${k}_key | cut -d' ' -f1,2 | cmp - /etc/ssh/ssh_host_${k}_key.pub >/dev/null 2>&1; ssh-keygen -y -f /etc/ssh/ssh_host_${k}_key >/dev/null && echo valid; done"
    },
    {
     "sh": "cp /etc/machine-id /tmp/mid; cp /etc/ssh/ssh_host_ed25519_key.pub /tmp/k1"
@@ -2261,7 +2257,7 @@
     }
    },
    {
-    "sh": "hostname; cat /etc/hostname /etc/hosts /etc/resolv.conf /etc/boat/identity.json | tr -d ' '; stat -c '%a %n' /etc/hostname /etc/hosts /etc/resolv.conf /etc/machine-id /etc/boat/identity.json /etc/ssh/ssh_host_*; ip -br link show eth0; ip -br addr show eth0 scope global; ip route; ip -6 route show default; grep -Ec '^[0-9a-f]{32}$' /etc/machine-id; cut -d' ' -f1 /etc/ssh/ssh_host_*.pub; ls -A /etc/ssh | grep boat; for k in ed25519 ecdsa; do ssh-keygen -y -f /etc/ssh/ssh_host_${k}_key | cut -d' ' -f1,2 | cmp - /etc/ssh/ssh_host_${k}_key.pub >/dev/null 2>&1; ssh-keygen -y -f /etc/ssh/ssh_host_${k}_key >/dev/null && echo valid; done"
+    "sh": "hostname; cat /etc/hostname /etc/hosts /etc/resolv.conf | tr -d ' '; python3 -m json.tool --sort-keys /etc/boat/identity.json; stat -c '%a %n' /etc/hostname /etc/hosts /etc/resolv.conf /etc/machine-id /etc/boat/identity.json /etc/ssh/ssh_host_*; ip -br link show eth0; ip -br addr show eth0 scope global; ip route; ip -6 route show default; grep -Ec '^[0-9a-f]{32}$' /etc/machine-id; cut -d' ' -f1 /etc/ssh/ssh_host_*.pub; ls -A /etc/ssh | grep boat; for k in ed25519 ecdsa; do ssh-keygen -y -f /etc/ssh/ssh_host_${k}_key | cut -d' ' -f1,2 | cmp - /etc/ssh/ssh_host_${k}_key.pub >/dev/null 2>&1; ssh-keygen -y -f /etc/ssh/ssh_host_${k}_key >/dev/null && echo valid; done"
    },
    {
     "sh": "cmp -s /etc/machine-id /tmp/mid || echo new id; cmp -s /etc/ssh/ssh_host_ed25519_key.pub /tmp/k1 || echo new key"
@@ -2282,7 +2278,7 @@
     }
    },
    {
-    "sh": "hostname; cat /etc/hostname /etc/hosts /etc/resolv.conf /etc/boat/identity.json | tr -d ' '; stat -c '%a %n' /etc/hostname /etc/hosts /etc/resolv.conf /etc/machine-id /etc/boat/identity.json /etc/ssh/ssh_host_*; ip -br link show eth0; ip -br addr show eth0 scope global; ip route; ip -6 route show default; grep -Ec '^[0-9a-f]{32}$' /etc/machine-id; cut -d' ' -f1 /etc/ssh/ssh_host_*.pub; ls -A /etc/ssh | grep boat; for k in ed25519 ecdsa; do ssh-keygen -y -f /etc/ssh/ssh_host_${k}_key | cut -d' ' -f1,2 | cmp - /etc/ssh/ssh_host_${k}_key.pub >/dev/null 2>&1; ssh-keygen -y -f /etc/ssh/ssh_host_${k}_key >/dev/null && echo valid; done"
+    "sh": "hostname; cat /etc/hostname /etc/hosts /etc/resolv.conf | tr -d ' '; python3 -m json.tool --sort-keys /etc/boat/identity.json; stat -c '%a %n' /etc/hostname /etc/hosts /etc/resolv.conf /etc/machine-id /etc/boat/identity.json /etc/ssh/ssh_host_*; ip -br link show eth0; ip -br addr show eth0 scope global; ip route; ip -6 route show default; grep -Ec '^[0-9a-f]{32}$' /etc/machine-id; cut -d' ' -f1 /etc/ssh/ssh_host_*.pub; ls -A /etc/ssh | grep boat; for k in ed25519 ecdsa; do ssh-keygen -y -f /etc/ssh/ssh_host_${k}_key | cut -d' ' -f1,2 | cmp - /etc/ssh/ssh_host_${k}_key.pub >/dev/null 2>&1; ssh-keygen -y -f /etc/ssh/ssh_host_${k}_key >/dev/null && echo valid; done"
    }
   ]
  },
@@ -2325,7 +2321,7 @@
     }
    },
    {
-    "sh": "cat /etc/boat/identity.json | tr -d ' '"
+    "sh": "python3 -m json.tool --sort-keys /etc/boat/identity.json"
    }
   ]
  },

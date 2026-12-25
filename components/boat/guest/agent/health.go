@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/binary"
-	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -117,7 +116,7 @@ func opSetClock(req request, send sendFunc) error {
 	ts := syscall.NsecToTimespec(ns)
 	const clockRealtime = 0
 	if _, _, e := syscall.Syscall(syscall.SYS_CLOCK_SETTIME, clockRealtime, uintptr(unsafe.Pointer(&ts)), 0); e != 0 {
-		return failf("", "set_clock: %s", pyOSError(&fs.PathError{Err: e}))
+		return failf("", "set_clock: %s", pyOSError(e))
 	}
 	return send(object{"ok": true})
 }

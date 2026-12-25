@@ -68,13 +68,7 @@ func strerror(e syscall.Errno) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
-func errnoText(e syscall.Errno, path string) string {
-	s := fmt.Sprintf("[Errno %d] %s", int(e), strerror(e))
-	if path != "" {
-		s += ": " + reprString(path)
-	}
-	return s
-}
+func errnoText(e syscall.Errno) string { return fmt.Sprintf("[Errno %d] %s", int(e), strerror(e)) }
 
 // pyOSError is str() of the exception Python raises for the same failure.
 func pyOSError(err error) string {
@@ -84,11 +78,11 @@ func pyOSError(err error) string {
 	}
 	var le *os.LinkError
 	if errors.As(err, &le) {
-		return errnoText(e, le.Old) + " -> " + reprString(le.New)
+		return errnoText(e) + ": " + reprString(le.Old) + " -> " + reprString(le.New)
 	}
 	var pe *fs.PathError
 	if errors.As(err, &pe) {
-		return errnoText(e, pe.Path)
+		return errnoText(e) + ": " + reprString(pe.Path)
 	}
-	return errnoText(e, "")
+	return errnoText(e)
 }

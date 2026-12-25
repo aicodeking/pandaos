@@ -155,3 +155,12 @@ func TestTenantOpsAreHeldUntilBooted(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The one deliberate difference from the Python agent, whose pattern let "A\n" pass.
+func TestEnvKeyTakesNoNewline(t *testing.T) {
+	for k, want := range map[string]bool{"A": true, "_a1": true, "A\n": false, "": false, "1A": false, "A-B": false} {
+		if validEnvKey(k) != want {
+			t.Errorf("%q: %v", k, !want)
+		}
+	}
+}

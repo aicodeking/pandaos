@@ -29,6 +29,18 @@ type identity struct {
 	DNS      []string `json:"dns"`
 }
 
+// MarshalJSON writes absent values as null, as identity.json always had them.
+func (id identity) MarshalJSON() ([]byte, error) {
+	opt := func(s string) any {
+		if s == "" {
+			return nil
+		}
+		return s
+	}
+	return json.Marshal(object{"hostname": id.Hostname, "ipv4_cidr": id.IPv4, "gw": id.Gateway, "mac": opt(id.MAC),
+		"ipv6_cidr": opt(id.IPv6), "ipv6_gw": opt(id.Gateway6), "dns": id.DNS})
+}
+
 func validHostname(s string) bool {
 	return isToken(s, 1, 63) && !strings.Contains(s, "_") && isAlnum(s[0]) && isAlnum(s[len(s)-1])
 }
