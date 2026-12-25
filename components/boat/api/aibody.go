@@ -270,7 +270,7 @@ var errAIBodyReleased = errors.New("the request body was already sent")
 
 func newAIHeldBody(buf []byte, res *byteRes) *aiHeldBody { return &aiHeldBody{buf: buf, res: res} }
 
-func (h *aiHeldBody) reader() io.ReadCloser { return &aiHeldReader{h: h} }
+func (h *aiHeldBody) reader() io.ReadCloser { return &aiHeldReader{h: h, size: len(h.buf)} }
 
 // getBody is http.Request.GetBody.
 func (h *aiHeldBody) getBody() (io.ReadCloser, error) {
@@ -279,7 +279,7 @@ func (h *aiHeldBody) getBody() (io.ReadCloser, error) {
 	if h.gone {
 		return nil, errAIBodyReleased
 	}
-	return &aiHeldReader{h: h}, nil
+	return &aiHeldReader{h: h, size: len(h.buf)}, nil
 }
 
 // drop frees the buffer and returns its budget; it is safe to call twice.
@@ -291,18 +291,21 @@ func (h *aiHeldBody) drop() {
 }
 
 type aiHeldReader struct {
-	h   *aiHeldBody
-	off int
+	h         *aiHeldBody
+	off, size int
 }
 
 func (r *aiHeldReader) Read(p []byte) (int, error) {
 	r.h.mu.Lock()
 	defer r.h.mu.Unlock()
+	// EOF first: the transport reads once more after the last byte, and the provider may
+	// have answered (which drops the buffer) by then. An error there would make the
+	// transport close the connection under the response.
+	if r.off >= r.size {
+		return 0, io.EOF
+	}
 	if r.h.gone {
 		return 0, errAIBodyReleased
-	}
-	if r.off >= len(r.h.buf) {
-		return 0, io.EOF
 	}
 	n := copy(p, r.h.buf[r.off:])
 	r.off += n
