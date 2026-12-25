@@ -24,9 +24,18 @@ The bootstrap 95% interval of the resume total is 17.8% to 26.9%, so 25% is not 
 but it was not shown. The SSH policy step runs in Python on both sides and did not change:
 369 ms p50 in the guest over 80 calls.
 
-KVM faults: `sides=mem` run 51764099831 measured only the Go image (17,172 `pf_taken`, median of
-20 restores, backing "file-hot, tracked"). It then failed to start the second image: the API data
-of the first stack was still there. The Python side is measured by a run of its own.
+KVM faults (`membench.py`, backing "file-hot, tracked", n=20 each). A sample is one restore, then
+health, reseed and one fixed set of commands that starts Python's SSH helper on both sides:
+
+| median [min-max] | Python | Go | less |
+|---|---|---|---|
+| `pf_taken` | 21,295 [20,821-21,665] | 17,172 [16,920-17,585] | 19.4% |
+
+These come from two runs on two runners with different CPUs (Python 51773517335 at 191b5da, Go
+51764099831 at b29f4a0), so only the counts compare, not the times. Run 51764099831 was to measure
+both images; it failed to start the second one because the API data of the first was still there.
+
+So the Python agent costs about 4,100 faults of a restore: a real part, but not most of them.
 
 ## Checks of the Go agent
 
