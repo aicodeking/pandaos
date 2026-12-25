@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Where a restored guest's first steps spend their time: `guest_steps.py VMLINUX` (BOAT_URL, BOAT_KEY).
+"""Where a restored guest's first steps spend their time: `guest_steps.py VMLINUX BOATD_LOG` (BOAT_URL, BOAT_KEY).
 
 Forks and resumes a VM, then runs each program of set_identity and of the SSH policy
 install in the fresh copy, twice: the first run pays for pages the restore has not
@@ -84,6 +84,40 @@ def traced(what, syms, f):
     print("kind:", dict(kinds.most_common()))
     print("per 20 ms:", " ".join(str(bins[i]) for i in range(max(bins) + 1)))
     print("where:", ", ".join(f"{n} {c}" for n, c in where.most_common(25)))
+    users = collections.Counter(rip >> 20 for t, rip, _, _ in faults if not rip >> 47 and t - t0 < 0.3)
+    print("first 300 ms, user space by MiB of code address:", ", ".join(f"{a:x} {n}" for a, n in users.most_common(12)))
+
+
+# What else runs in the guest when it resumes, switched off one after the other.
+KNOCK = [
+    ("nothing off", "true"),
+    ("no docker, containerd", "systemctl stop docker.socket docker containerd"),
+    ("and no timers", "systemctl stop '*.timer'"),
+    ("and no logind, journald, udevd", "systemctl stop systemd-logind systemd-udevd-control.socket systemd-udevd-kernel.socket "
+     "systemd-udevd systemd-journald.socket systemd-journald-dev-log.socket systemd-journald"),
+]
+
+
+def last_resume(log):
+    lines = [l for l in root(f"grep 'op=resume' {log}").splitlines()]
+    return " ".join(w for w in lines[-1].split() if w.startswith(("total_us", "load_us", "agent_us", "clock_env"))) if lines else "?"
+
+
+def knock_out(d, syms):
+    """How long the first agent reply takes and how many faults the resume has, with less and less running."""
+    vm = d.create("knock")
+    try:
+        print("ps:", d.exec(vm, "ps -eo comm --no-headers | sort | uniq -c | sort -rn | head -40 | tr '\\n' ' '")[1])
+        for name, cmd in KNOCK:
+            d.exec(vm, "sudo " + cmd)
+            for _ in range(3):
+                d.stop(vm)
+                k0 = kvm_stats()
+                d.resume(vm)
+                print(f"{name}: {last_resume(sys.argv[2])} {shown(k0, kvm_stats())}")
+        traced("resume with all of them off", syms, lambda: (d.stop(vm), d.resume(vm)))
+    finally:
+        d.delete(vm)
 
 
 def cpu(d, vm):
@@ -104,6 +138,7 @@ def main():
         d.exec(vm, "true")
         for name, f in (("stop", lambda: d.stop(vm)), ("resume", lambda: d.resume(vm)), ("exec true", lambda: d.exec(vm, "true"))):
             traced(name, syms, f)
+        knock_out(d, syms)
         c0 = cpu(d, vm)
         d.stop(vm)
         d.resume(vm)

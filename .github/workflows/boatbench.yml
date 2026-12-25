@@ -283,7 +283,7 @@ jobs:
               (set -a; . "$BENCH_WORK/env"; set +a
                python3 bench/boatbench/boatbench.py run --driver pandaos --repeats "$REPEATS" --only b --out "results/$1") || rc=$?
               if [ "$1$3" = head1 ] && [ "${{ matrix.preset }}" = trusted-warm ]; then # a diagnostic, not a result
-                (set -a; . "$BENCH_WORK/env"; set +a; python3 bench/boatbench/guest_steps.py "$OUT/vmlinux") 2>&1 | tee results/guest-steps.txt || true
+                (set -a; . "$BENCH_WORK/env"; set +a; python3 bench/boatbench/guest_steps.py "$OUT/vmlinux" "$BENCH_WORK/boatd.log") 2>&1 | tee results/guest-steps.txt || true
               fi
             fi
             sudo cp "$BENCH_WORK/boatd.log" "results/$1/r$3-boatd.log"; cp "$BENCH_WORK/api.log" "results/$1/r$3-api.log" || true
