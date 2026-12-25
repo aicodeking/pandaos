@@ -105,6 +105,11 @@ the disk resize, so tenant work never sees a half-booted guest. The unit runs th
 `boat-agent.pyc`: after changing `boat-agent.py` in an existing guest, compile it again
 (the `py_compile` line in the Dockerfile) and restart the unit.
 
+Left out of the boot: module loading (the kernel has no modules), generators for things a
+guest disk never has (LUKS, verity, GPT discovery, hibernation), and the automount in front of
+`/proc/sys/fs/binfmt_misc`, which is mounted directly: in about one boot in five
+`systemd-binfmt.service` waited 0.75 s for it.
+
 Packing: the exported tree goes into an ext4 sized to content + 3% + 160 MiB
 (64 MiB journal, no reserved blocks, inodes = files x 1.2 + 16k), growing 5% per
 retry if mkfs runs out of room. Then `zerofree` and `e2fsck -E discard` keep free

@@ -119,6 +119,8 @@ RUN ln -s boat /usr/local/bin/host \
  && systemctl mask ssh.socket apt-daily.timer apt-daily-upgrade.timer motd-news.timer \
       e2scrub_reap.service systemd-networkd-wait-online.service cloud-init.target \
  && systemctl mask modprobe@.service systemd-modules-load.service \
+ && systemctl mask proc-sys-fs-binfmt_misc.automount \
+ && systemctl add-wants sysinit.target proc-sys-fs-binfmt_misc.mount \
  && mkdir -p /etc/systemd/system-generators \
  && for g in bless-boot cryptsetup gpt-auto hibernate-resume integritysetup system-update veritysetup; do \
       ln -s /dev/null "/etc/systemd/system-generators/systemd-$g-generator"; done \
