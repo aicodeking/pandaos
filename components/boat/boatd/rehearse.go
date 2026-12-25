@@ -36,6 +36,27 @@ func (m *Manager) rehearse(ctx context.Context, v VM, sock string) {
 	}
 }
 
+// spareRehearsal also stops and starts sshd as the policy install will. It ends stopped
+// where the API installs the policy (that starts it, with the VM's own host keys), and
+// running where nothing else would start it.
+const spareRehearsal = rehearseReads + `
+systemctl stop ssh.service
+systemctl start ssh.service
+systemctl show ssh.service ssh.socket >/dev/null
+python3 -I /usr/local/libexec/boat-ssh-authorize rehearse
+true`
+
+// rehearseSpare maps the pages of a create's next guest steps. Best effort.
+func (m *Manager) rehearseSpare(ctx context.Context, v VM) {
+	script := spareRehearsal
+	if !m.cfg.standaloneReady(v) {
+		script += "\nsystemctl stop ssh.service"
+	}
+	if err := agentRun(ctx, filepath.Join(m.root(v.ID), vsockUDS), []string{"sh", "-c", script}, 30); err != nil {
+		log.Printf("%s: rehearse: %v", v.ID, err)
+	}
+}
+
 // agentRun execs argv as root in the guest and waits for its end, ignoring its output.
 func agentRun(ctx context.Context, sock string, argv []string, timeoutS int) error {
 	a, err := dialAgent(ctx, sock)

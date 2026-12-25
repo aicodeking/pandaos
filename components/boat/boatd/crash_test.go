@@ -39,11 +39,21 @@ func crashOps() []crashOp {
 			return err
 		}},
 		{"create-warm", func(t *testing.T, m *Manager) string {
-			m.warmSettle = 0
-			if err := m.buildWarm(context.Background(), m.cfg.DefaultImage, "default"); err != nil {
+			warmed(t, m)
+			return ""
+		}, func(ctx context.Context, m *Manager, _ string) error {
+			_, err := m.Create(ctx, CreateReq{Team: "t"})
+			return err
+		}},
+		{"spare", func(t *testing.T, m *Manager) string {
+			warmed(t, m)
+			return ""
+		}, func(ctx context.Context, m *Manager, _ string) error { return m.buildSpare(ctx, testSpare(m)) }},
+		{"create-spare", func(t *testing.T, m *Manager) string {
+			warmed(t, m)
+			if err := m.buildSpare(context.Background(), testSpare(m)); err != nil {
 				t.Fatal(err)
 			}
-			m.cfg.WarmPool = true
 			return ""
 		}, func(ctx context.Context, m *Manager, _ string) error {
 			_, err := m.Create(ctx, CreateReq{Team: "t"})
@@ -72,6 +82,16 @@ func crashOps() []crashOp {
 		}},
 	}
 }
+
+func warmed(t *testing.T, m *Manager) {
+	t.Helper()
+	m.warmSettle, m.cfg.WarmPool = 0, true
+	if err := m.buildWarm(context.Background(), m.cfg.DefaultImage, m.cfg.DefaultSize); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testSpare(m *Manager) spareKey { return spareKey{"t", m.cfg.DefaultImage, m.cfg.DefaultSize} }
 
 func putKeep(t *testing.T, m *Manager, id string) {
 	t.Helper()
@@ -141,6 +161,11 @@ func crashAt(t *testing.T, op crashOp, at int, vmmsDie bool) {
 	t.Cleanup(m2.closeWatches)
 	m2.memAvail = m.memAvail
 	noLeaks(t, m2, h)
+	for _, v := range m2.list("") {
+		if v.Spare && v.PID != 0 {
+			t.Errorf("%s: a spare survived its boatd", v.ID)
+		}
+	}
 	if v, err := m2.get(id); err == nil && v.State == Running {
 		f := h.fc(v.PID)
 		eventually(t, "the adopted VM to run", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return !f.paused })

@@ -511,6 +511,9 @@ func (m *Manager) memoryPressure(ctx context.Context) {
 	if !low && (!m.ballooned || avail < 2*m.cfg.HostReserveMiB) {
 		return // hysteresis: hold the balloons until there is twice the reserve
 	}
+	if low {
+		m.dropSpares(anySpare)
+	}
 	m.ballooned = low
 	m.balloonPct = min(balloonMaxPct, m.balloonPct+balloonStepPct)
 	if !low {

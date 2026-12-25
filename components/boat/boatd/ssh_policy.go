@@ -268,7 +268,10 @@ func (m *Manager) installSSHPolicyGuest(ctx context.Context, v VM, helper, confi
 		return err
 	}
 	if helperSupportsFastInstall(helper) {
-		err = runSSHPolicyArgsOpt(ctx, sock, []string{"install-and-verify", "--expect-helper-sha256", helperDigest}, false, config, digest, v.SSHBootEpoch, check)
+		var handled bool
+		if handled, err = sshPolicyOp(ctx, sock, "install-and-verify", helperDigest, config, digest, v.SSHBootEpoch, check); !handled {
+			err = runSSHPolicyArgsOpt(ctx, sock, []string{"install-and-verify", "--expect-helper-sha256", helperDigest}, false, config, digest, v.SSHBootEpoch, check)
+		}
 		if err != nil && ctx.Err() == nil && check() == nil {
 			_, err = agentCall(ctx, sock, map[string]any{"op": "put_file", "owner": "root", "path": sshPolicyHelper, "mode": "0555", "offset": 0, "last": true, "data_b64": base64.StdEncoding.EncodeToString(helper)})
 			if err == nil {
@@ -340,7 +343,11 @@ func (m *Manager) rotateSSHTokenGuest(ctx context.Context, v VM, config []byte, 
 	if err := check(); err != nil {
 		return false, err
 	}
-	if err := runSSHPolicyChecked(ctx, sock, "rotate-token", config, digest, v.SSHBootEpoch, check); err != nil {
+	handled, err := sshPolicyOp(ctx, sock, "rotate-token", helperDigest, config, digest, v.SSHBootEpoch, check)
+	if !handled {
+		err = runSSHPolicyChecked(ctx, sock, "rotate-token", config, digest, v.SSHBootEpoch, check)
+	}
+	if err != nil {
 		if isUnsupportedRotateToken(err) {
 			return true, nil
 		}
@@ -361,7 +368,7 @@ func (m *Manager) rotateSSHTokenGuest(ctx context.Context, v VM, config []byte, 
 	ready.sshConfig = config
 	ready.sshHelperDigest = helperDigest
 	ready.sshPauseFenced = false
-	err := m.commitLocked(current, ready, "")
+	err = m.commitLocked(current, ready, "")
 	m.mu.Unlock()
 	return false, err
 }
@@ -851,8 +858,8 @@ func runSSHPolicyArgsOpt(ctx context.Context, sock string, args []string, checkA
 			if err := dec.Decode(&trailing); err != io.EOF {
 				return fmt.Errorf("SSH policy trailing output")
 			}
-			if proof.Version != 1 || proof.ConfigDigest != digest || proof.BootEpoch != epoch || !proof.Readiness {
-				return fmt.Errorf("SSH policy proof mismatch")
+			if err := proof.matches(digest, epoch); err != nil {
+				return err
 			}
 			returned = true
 			a.finishStream(sock, rep)

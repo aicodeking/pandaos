@@ -754,6 +754,14 @@ type reservation struct {
 }
 
 func (m *Manager) reserve(team string, snaps int, bytes int64) (*reservation, error) {
+	r, err := m.tryReserve(team, snaps, bytes)
+	if err != nil && m.yieldSpares(err) {
+		return m.tryReserve(team, snaps, bytes)
+	}
+	return r, err
+}
+
+func (m *Manager) tryReserve(team string, snaps int, bytes int64) (*reservation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.storageQuotaLocked(team, 0, snaps, bytes); err != nil {
@@ -1059,7 +1067,9 @@ func (m *Manager) storage() (map[string]*teamStorage, diskSpace) {
 	}
 	vms := make([]VM, 0, len(m.vms))
 	for _, v := range m.vms {
-		vms = append(vms, v)
+		if !v.Spare {
+			vms = append(vms, v)
+		}
 	}
 	snaps := make([]Snapshot, 0, len(m.snaps))
 	for _, s := range m.snaps {

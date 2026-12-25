@@ -62,7 +62,7 @@ func (m *Manager) routes() *http.ServeMux {
 		if q.Get("view") == "ssh" {
 			return map[string]any{"vms": m.listSSHSummary(q.Get("team"), q.Get("include_pending") == "true")}, nil
 		}
-		vms := m.list(q.Get("team"))
+		vms := withoutSpares(m.list(q.Get("team")))
 		if q.Get("include_pending") != "true" {
 			visible := vms[:0]
 			for _, v := range vms {
@@ -87,7 +87,7 @@ func (m *Manager) routes() *http.ServeMux {
 		if err != nil {
 			return nil, err
 		}
-		if v.PendingCopy && q.Get("include_pending") != "true" {
+		if v.Spare || v.PendingCopy && q.Get("include_pending") != "true" {
 			return nil, errNotFound
 		}
 		return v, nil

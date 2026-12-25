@@ -97,6 +97,12 @@ func (m *Manager) Create(ctx context.Context, r CreateReq) (v VM, err error) {
 	case warm != "":
 		op = "create-warm"
 	}
+	if warm != "" {
+		defer m.refillSpare(r)
+		if v, ok, err := m.createFromSpare(ctx, r, warm); ok || err != nil {
+			return v, err
+		}
+	}
 	ctx, end := startOp(ctx, op)
 	defer func() { end(v.ID, err) }()
 	v, err = m.createFrom(ctx, r, warm)
@@ -105,6 +111,14 @@ func (m *Manager) Create(ctx context.Context, r CreateReq) (v VM, err error) {
 		os.RemoveAll(warm) // maybe from another Firecracker or kernel: the next create boots cold
 	}
 	return v, err
+}
+
+func (m *Manager) createFromSpare(ctx context.Context, r CreateReq, warm string) (VM, bool, error) {
+	p, err := m.prepareCreate(ctx, r, warm)
+	if err != nil {
+		return VM{}, false, err
+	}
+	return m.takeSpare(ctx, r, p)
 }
 
 // createFrom creates r, restoring the warm template dir if not "". r is validated.
@@ -406,7 +420,11 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, restore, syncBefore bo
 	}
 	stage(ctx, "vcpus", t)
 	return m.update(v.ID, "", func(x *VM) {
-		x.State, x.HasSnapshot, x.Error, x.DiffOK = Running, false, "", m.cfg.DiffSnapshots
+		x.HasSnapshot, x.Error, x.DiffOK = false, "", m.cfg.DiffSnapshots
+		if x.Spare {
+			return // not running for anybody: see takeSpare
+		}
+		x.State = Running
 		if m.cfg.standaloneReady(*x) {
 			x.SSHPolicyReady = true
 		}
@@ -690,6 +708,9 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 	m.mu.Unlock()
 	if finish != nil {
 		err = finish()
+	} else if m.yieldSpares(err) {
+		unlock()
+		return m.startVM(ctx, id, env, ttlS, freshBoot)
 	}
 	if err != nil {
 		return VM{}, err
@@ -897,6 +918,11 @@ func (m *Manager) releaseCopy(ctx context.Context, id string, env map[string]str
 	m.mu.Lock()
 	err = m.quotaLocked(v.Team, Size{v.VCPU, v.MemMiB, v.DiskGiB}, v.ID)
 	m.mu.Unlock()
+	if m.yieldSpares(err) {
+		m.mu.Lock()
+		err = m.quotaLocked(v.Team, Size{v.VCPU, v.MemMiB, v.DiskGiB}, v.ID)
+		m.mu.Unlock()
+	}
 	if err != nil {
 		return VM{}, err
 	}

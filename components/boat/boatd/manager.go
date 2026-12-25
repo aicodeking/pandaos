@@ -120,6 +120,7 @@ type Manager struct {
 	balloonPct    int
 	balloonOnce   sync.Once
 	balloonClient *http.Client
+	spares        *sparePool
 }
 
 // saveVMState fsyncs only a stop or an error, the states a host crash must not forget.
@@ -159,6 +160,7 @@ func newManager(cfg Config, run runner, p procs) (*Manager, error) {
 		dumpSlots: make(chan struct{}, maxConcurrentDumps), memMaxRetries: map[string]bool{},
 		snapSyncs: map[string]*snapSyncCall{},
 		ctState:   map[string]uint8{}, ctDirtyGen: map[string]uint64{},
+		spares:      newSparePool(),
 		imagesReady: make(chan struct{}), watchStop: make(chan struct{})}
 	m.hostMem, m.hostCPU = cfg.HostMemMiB, cfg.HostCPUs
 	if m.hostMem == 0 {
@@ -309,7 +311,7 @@ func (m *Manager) getSSHSummary(id string, includePending bool) (vmSSHSummary, e
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	v, ok := m.vms[id]
-	if !ok || (!includePending && v.PendingCopy) {
+	if !ok || v.Spare || (!includePending && v.PendingCopy) {
 		return vmSSHSummary{}, errNotFound
 	}
 	return v.sshSummary(), nil
@@ -319,7 +321,7 @@ func (m *Manager) listSSHSummary(team string, includePending bool) []vmSSHSummar
 	m.mu.Lock()
 	out := make([]vmSSHSummary, 0, len(m.vms))
 	for _, v := range m.vms {
-		if !includePending && v.PendingCopy {
+		if v.Spare || (!includePending && v.PendingCopy) {
 			continue
 		}
 		if team != "" && v.Team != team {
@@ -607,8 +609,12 @@ func (m *Manager) applyLocked(old, nv VM, reason string) {
 			log.Printf("usage: %v", err)
 		}
 	}
-	if old.State != nv.State && !nv.PendingCopy {
-		m.ev.publish(Event{Type: "vm.state", VMID: nv.ID, Team: nv.Team, Size: nv.Size, State: nv.State, Prev: old.State, Reason: reason})
+	prev := old.State
+	if old.Spare && !nv.Spare {
+		prev = "" // its owner sees it appear now
+	}
+	if prev != nv.State && !nv.PendingCopy {
+		m.ev.publish(Event{Type: "vm.state", VMID: nv.ID, Team: nv.Team, Size: nv.Size, State: nv.State, Prev: prev, Reason: reason})
 	}
 }
 
@@ -668,9 +674,16 @@ func (m *Manager) eachVMLocked(fn func(VM)) {
 // part (btrfs subvolume, conntrack) runs outside m.mu: under the lock only the slot
 // is reserved, in m.allocating, which quota and slot accounting count.
 func (m *Manager) alloc(v VM, st State) (VM, error) {
-	m.mu.Lock()
-	v, err := m.reserveVMLocked(v, st)
-	m.mu.Unlock()
+	reserve := func() (VM, error) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.reserveVMLocked(v, st)
+	}
+	nv, err := reserve()
+	if err != nil && !v.Spare && m.yieldSpares(err) {
+		nv, err = reserve()
+	}
+	v = nv
 	if err != nil {
 		return VM{}, err
 	}
@@ -1369,6 +1382,9 @@ func (m *Manager) reconcile() error {
 			if v.PID > 0 && m.procs.Alive(v.PID, v.ID) {
 				m.procs.Kill(v.PID)
 			}
+			if v.Spare {
+				delVMNet(m.run, v) // resumeAll deletes it
+			}
 			nv := v.clone()
 			nv.State, nv.PID, nv.AgentReady, nv.ResumeOnBoot = Forking, 0, false, false
 			if nv.HasSnapshot && !nv.SnapSynced {
@@ -1710,6 +1726,10 @@ func (m *Manager) resumeAll(ctx context.Context) {
 		}
 	}
 	for _, v := range m.list("") {
+		if v.Spare { // of the last boatd
+			m.deleteSpare(v.ID)
+			continue
+		}
 		if !v.PendingCopy && v.ResumeOnBoot && v.State == Stopped {
 			m.update(v.ID, "", func(x *VM) { x.ResumeOnBoot = false })
 			go func() {
@@ -1729,6 +1749,7 @@ const reapParallel = 8
 // concurrency stays bounded at reapParallel. A VM already being handled or holding its
 // lifecycle lock is skipped until the next tick.
 func (m *Manager) reap(ctx context.Context) {
+	m.reapSpares()
 	now := m.now()
 	for _, v := range m.list("") {
 		if v.State != Running {
