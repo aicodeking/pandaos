@@ -50,8 +50,8 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: boatbench
+concurrency: # a newer waiting run replaces an older one: branches must not share a queue (boat.dev runs do)
+  group: boatbench-${{ (inputs.sides == 'ab' || inputs.sides == 'mem') && github.ref || 'shared' }}
   cancel-in-progress: false
 
 jobs:
