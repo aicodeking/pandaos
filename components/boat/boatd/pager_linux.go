@@ -187,7 +187,7 @@ func runPager(args []string) error {
 	if err != nil {
 		return err
 	}
-	p.log, p.setup = os.NewFile(5, pagerLog), setup
+	p.log, p.setup, p.settle = os.NewFile(5, pagerLog), setup, pagerSettle
 	p.cluster = max(uint64(cluster)/p.page, 1) * p.page
 	return p.serve(vmmFD, ws)
 }
@@ -360,6 +360,7 @@ type pager struct {
 	logged  int
 	served  atomic.Int64
 	setup   time.Duration // until it could take the VMM's call
+	settle  time.Duration // from the working set to giveBack; 0: never
 	source  sync.RWMutex  // over mem; written with TryLock only: a waiting writer would stop serve, which its readers wait for
 
 	mu      sync.RWMutex
@@ -392,8 +393,10 @@ func (p *pager) serve(vmmFD int, ws []pageRange) error {
 	}
 	go func() {
 		p.populate(ws)
-		time.Sleep(pagerSettle)
-		p.giveBack()
+		if p.settle > 0 {
+			time.Sleep(p.settle)
+			p.giveBack()
+		}
 	}()
 	for {
 		if gone, err := waitReadable(p.uffd, vmmFD); gone || err != nil {
