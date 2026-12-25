@@ -996,14 +996,13 @@ _booted.set()  # main() clears it in a guest
 
 
 def wait_booted(path=None, timeout=None):
-    """Return once the guest is up. A boot that never gets there is served anyway, to be debuggable."""
+    """Return once the guest is up; refuse the op if that takes longer than the timeout."""
     path, deadline = path or BOOTED_FILE, time.monotonic() + (BOOTED_TIMEOUT_S if timeout is None else timeout)
     while not _booted.is_set():
         if os.path.exists(path):
             _booted.set()
         elif time.monotonic() > deadline:
-            log("%s missing after the boot timeout; serving anyway" % path)
-            _booted.set()
+            raise OpError("the guest is still booting (boat-booted.service has not run)")
         else:
             time.sleep(0.002)
 

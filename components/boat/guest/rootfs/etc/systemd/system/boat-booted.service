@@ -1,5 +1,5 @@
 [Unit]
-Description=Let boat-agent run tenant work (basic.target reached, root disk grown)
+Description=Let tenants in: agent ops and ssh (basic.target reached, root disk grown)
 # basic.target: /tmp emptied, sysctls set, docker.sock listening. Wants, not Requires: a
 # failed resize must not lock the tenant out.
 Wants=boat-growfs.service
