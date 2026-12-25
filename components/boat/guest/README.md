@@ -61,8 +61,8 @@ options, so a trim cannot drop one unnoticed.
 `trim.config` sets `swiotlb=noforce` in the built-in command line (no Firecracker device
 needs the 64 MiB bounce buffer the kernel otherwise zeroes at boot), creates no loop
 devices up front (`losetup -f` still makes them), has no virtual terminals (`/dev/tty1`; there
-is no display, the console is `ttyS0`) and no in-kernel Diffie-Hellman, and leaves out bpfilter, whose helper
-needs a module loader.
+is no display, the console is `ttyS0`), no memory hotplug and no in-kernel Diffie-Hellman,
+and leaves out bpfilter, whose helper needs a module loader.
 
 Already in the Firecracker config: virtio-net/blk/vsock, overlayfs, fuse, cgroup v2
 controllers (memory, pids, cpuset, bpf, devices, io, cfs bandwidth), all namespaces,
@@ -95,8 +95,8 @@ Ubuntu 24.04 (digest-pinned base). systemd is init; cloud-init is not installed.
 Interface naming is off (`99-default.link -> /dev/null`) so the NIC is `eth0`.
 `/etc/resolv.conf -> /proc/net/pnp` until `set_identity` writes a real one.
 No ssh host keys or machine-id are baked in; they are made at first boot.
-`boat-growfs.service` runs `resize2fs /dev/vda` every boot (idempotent; forks may
-get bigger disks).
+`boat-growfs.service` grows the root filesystem to the disk every boot (idempotent; forks may
+get bigger disks). `growfs` reads the new groups' bitmaps ahead, then runs `resize2fs`.
 
 Boot order: `boat-managed-env.service` makes `/run/boat`, then `boat-agent.service`
 starts, before `basic.target`. The agent answers `health`, `reseed`, `set_identity`,

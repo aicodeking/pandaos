@@ -107,7 +107,7 @@ RUN ln -s boat /usr/local/bin/host \
  && chmod 0555 /usr/local/libexec/boat-ssh-authorize \
  && useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin boat-ssh \
  && install -d -m 755 -o root -g root /etc/boat \
- && chmod 0555 /usr/local/lib/boat/prepare-managed-env \
+ && chmod 0555 /usr/local/lib/boat/prepare-managed-env /usr/local/lib/boat/growfs \
  && python3 -I /usr/local/lib/boat/prepare-managed-env --image-setup \
  && install -d -m 700 -o root -g root /etc/boat/ssh-legacy-archive /var/lib/boat-ssh/legacy \
  && python3 -I -c 'import importlib.machinery, importlib.util, os; loader = importlib.machinery.SourceFileLoader("a", "/usr/local/libexec/boat-ssh-authorize"); spec = importlib.util.spec_from_loader("a", loader); mod = importlib.util.module_from_spec(spec); loader.exec_module(mod); mod.DROPIN_PATH.parent.mkdir(mode=0o755, parents=True, exist_ok=True); mod.DROPIN_PATH.write_bytes(mod.SYSTEMD_POLICY.encode()); os.chmod(mod.DROPIN_PATH, 0o644); assert mod.exact_root_file(mod.DROPIN_PATH, mod.SYSTEMD_POLICY.encode(), 0o644); policy = mod.sshd_policy(mod.installed_users()).encode(); mod.SSHD_CONFIG.parent.mkdir(mode=0o755, parents=True, exist_ok=True); mod.SSHD_CONFIG.write_bytes(policy); os.chmod(mod.SSHD_CONFIG, 0o644); assert mod.exact_root_file(mod.SSHD_CONFIG, policy, 0o644)' \
