@@ -36,6 +36,7 @@ const (
 	// (pids.max), while KVM alone may wait for 64 pages per vCPU. The Go runtime aborts
 	// when it cannot start a thread. The queue is longer than the faults a VM can have.
 	pagerWorkers = 16
+	pagerCopiers = 2 // of the working set
 	pagerQueue   = 1 << 16
 
 	pagerFirstLayer = 6        // fd
@@ -93,7 +94,7 @@ func (p realProcs) StartPager(v VM, root string, ws []pageRange, layers []*memLa
 		return 0, err
 	}
 	cmd := exec.Command(self, pagerArg, v.ID, strconv.Itoa(vmm), strconv.Itoa(uid))
-	cmd.Dir, cmd.Env = "/", []string{"GOMAXPROCS=2", "GOMEMLIMIT=16MiB"}
+	cmd.Dir, cmd.Env = "/", []string{"GOMAXPROCS=4", "GOMEMLIMIT=16MiB"}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(stdin), logf, logf
 	cmd.ExtraFiles = extra
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, UseCgroupFD: true, CgroupFD: int(cg.Fd()),
@@ -135,6 +136,7 @@ func runPager(args []string) error {
 	if len(args) != 3 {
 		return errors.New("usage: boatd " + pagerArg + " VM VMM-PID UID")
 	}
+	t0 := time.Now()
 	vmm, err1 := strconv.Atoi(args[1])
 	uid, err2 := strconv.Atoi(args[2])
 	if err := errors.Join(err1, err2); err != nil {
@@ -159,6 +161,7 @@ func runPager(args []string) error {
 	if err != nil {
 		return err
 	}
+	setup := time.Since(t0)
 	uffd, regions, err := acceptVMM(3, int(vmmFD), uid)
 	if err != nil || uffd < 0 {
 		return err
@@ -167,7 +170,7 @@ func runPager(args []string) error {
 	if err != nil {
 		return err
 	}
-	p.log = os.NewFile(5, pagerLog)
+	p.log, p.setup = os.NewFile(5, pagerLog), setup
 	if len(ws) == 0 {
 		p.cluster = p.page
 	}
@@ -291,10 +294,10 @@ func waitReadable(fd, vmmFD int) (gone bool, err error) {
 	}
 }
 
-// pager serves one VM's faults with pagerWorkers goroutines while another one copies the
-// working set. mu makes "was this page given back?" and the copy after it one step, against the
-// reading of the event that says so: until that is read, the kernel refuses the copy
-// (EAGAIN). Nothing reads the disk with mu held.
+// pager serves one VM's faults with pagerWorkers goroutines while pagerCopiers copy the
+// working set. mu, which the copies share, makes "was this page given back?" and the copy
+// after it one step, against the reading of the event that says so: until that is read,
+// the kernel refuses the copy (EAGAIN). Nothing reads the disk with mu held.
 type pager struct {
 	uffd    int
 	regions []guestRegion
@@ -305,8 +308,9 @@ type pager struct {
 	log     io.Writer
 	logged  int
 	served  atomic.Int64
+	setup   time.Duration // until it could take the VMM's call
 
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	removed []uint64 // bitmap over mem: pages that read as zeros now
 	buf     []byte
 }
@@ -352,17 +356,34 @@ func (p *pager) serve(vmmFD int, ws []pageRange) error {
 func (p *pager) populate(ws []pageRange) {
 	t0, bytes := time.Now(), int64(0)
 	defer func() {
-		log.Printf("%s copied %d MiB in %d ms, %d faults meanwhile", pagerSays, bytes>>20, time.Since(t0).Milliseconds(), p.served.Load())
+		log.Printf("%s ready after %d ms, copied %d MiB in %d ms, %d faults meanwhile", pagerSays, p.setup.Milliseconds(), bytes>>20, time.Since(t0).Milliseconds(), p.served.Load())
 	}()
+	type chunk struct {
+		r          guestRegion
+		at, length uint64
+	}
+	chunks := make(chan chunk, 64) // in the order of need
+	var copiers sync.WaitGroup
+	for range pagerCopiers {
+		copiers.Add(1)
+		go func() {
+			defer copiers.Done()
+			for c := range chunks {
+				p.populateChunk(c.r, c.at, c.length)
+			}
+		}()
+	}
 	for _, w := range ws {
 		bytes += w[1]
 		for _, r := range p.regions {
 			lo, hi := max(uint64(w[0]), r.Offset)/p.page*p.page, min(uint64(w[0]+w[1])+p.page-1, r.Offset+r.Size)/p.page*p.page
 			for off := lo; off < hi; off += pagerChunk {
-				p.populateChunk(r, off-r.Offset, min(pagerChunk, hi-off))
+				chunks <- chunk{r, off - r.Offset, min(pagerChunk, hi-off)}
 			}
 		}
 	}
+	close(chunks)
+	copiers.Wait()
 }
 
 func (p *pager) populateChunk(r guestRegion, at, length uint64) {
@@ -478,8 +499,8 @@ func (p *pager) fill(r guestRegion, at, length uint64) syscall.Errno {
 }
 
 func (p *pager) tryFill(r guestRegion, at, length uint64, src []byte) syscall.Errno {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	switch {
 	case !p.anyRemoved(r.Offset+at, length):
 		return p.ioctl(uffdioCopy, r.Base+at, uint64(uintptr(unsafe.Pointer(&src[0]))), length)
