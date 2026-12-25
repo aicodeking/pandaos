@@ -47,6 +47,14 @@ on:
         description: "sides=ab: idle seconds before each VM sample, on both sides (0: back to back)"
         type: number
         default: 6
+      ab_only:
+        description: "sides=ab: workloads of each VM sample (b lifecycle, d disk, ...)"
+        type: string
+        default: "b"
+      ab_idle_vms:
+        description: "sides=ab: also measure the host RAM of this many idle VMs (idleram.py)"
+        type: number
+        default: 0
       ab_rounds:
         description: "sides=ab: base/head rounds, `repeats` fresh VMs per side each"
         type: number
@@ -296,6 +304,8 @@ jobs:
         if: inputs.sides == 'ab'
         env:
           SETTLE: ${{ inputs.ab_settle }}
+          AB_ONLY: ${{ inputs.ab_only }}
+          IDLE_VMS: ${{ inputs.ab_idle_vms }}
           REPEATS: ${{ inputs.repeats }}
           ROUNDS: ${{ inputs.ab_rounds }}
           BOATBENCH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -311,7 +321,8 @@ jobs:
             "$2/bench/boatbench/stack.sh" up "$guest" || rc=$?
             if [ "$rc" = 0 ]; then
               (set -a; . "$BENCH_WORK/env"; set +a
-               python3 bench/boatbench/boatbench.py run --driver pandaos --repeats "$REPEATS" --settle "$SETTLE" --only b --out "results/$1") || rc=$?
+               python3 bench/boatbench/boatbench.py run --driver pandaos --repeats "$REPEATS" --settle "$SETTLE" --only "$AB_ONLY" --out "results/$1" || exit
+               [ "$IDLE_VMS" = 0 ] || python3 bench/boatbench/idleram.py "$IDLE_VMS" "results/$1/idleram-r$3.json") || rc=$?
             fi
             sudo cp "$BENCH_WORK/boatd.log" "results/$1/r$3-boatd.log"; cp "$BENCH_WORK/api.log" "results/$1/r$3-api.log" || true
             sudo chown "$(id -u)" "results/$1/r$3-boatd.log"

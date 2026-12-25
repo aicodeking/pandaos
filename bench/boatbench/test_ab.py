@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 import ab
+import idleram
 
 
 def write_side(d, creates, stage_ms):
@@ -20,6 +21,10 @@ def write_side(d, creates, stage_ms):
 
 
 class AB(unittest.TestCase):
+    def test_idle_ram_fields(self):
+        self.assertEqual(idleram.fields("anon 4096\nfile 12\n"), {"anon": 4096, "file": 12})
+        self.assertEqual(idleram.fields("MemTotal:  8 kB\nMemAvailable:   4 kB\n")["MemAvailable"], 4)
+
     def test_report(self):
         with tempfile.TemporaryDirectory() as t:
             b, h = os.path.join(t, "b"), os.path.join(t, "h")
