@@ -100,8 +100,10 @@ get bigger disks).
 Boot order: `boat-managed-env.service` makes `/run/boat`, then `boat-agent.service`
 starts, before `basic.target`. The agent answers `health`, `reseed`, `set_identity`,
 `set_clock`, `set_env`, `get_env`, `sync` and `shutdown` at once. Every other op waits (up
-to 60 s) for `/run/boat/booted`, which `boat-booted.service` makes after `basic.target` and
-the disk resize, so tenant work never sees a half-booted guest. The unit runs the compiled
+to 60 s, then it is refused with code `not_ready`) for `/run/boat/booted`, which
+`boat-booted.service` makes after `basic.target` and
+the disk resize, so tenant work never sees a half-booted guest or a disk smaller
+than it was given. sshd starts after that unit too. The unit runs the compiled
 `boat-agent.pyc`: after changing `boat-agent.py` in an existing guest, compile it again
 (the `py_compile` line in the Dockerfile) and restart the unit.
 

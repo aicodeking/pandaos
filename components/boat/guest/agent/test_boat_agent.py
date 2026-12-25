@@ -1241,11 +1241,33 @@ class BootGateTest(unittest.TestCase):
         for op in ("exec", "exec_attach", "cmd_start", "put_file", "get_file", "file_list", "file_delete", "desktop"):
             self.assertNotIn(op, agent.EARLY_OPS)
 
-    def test_a_boot_that_never_finishes_is_served_after_the_timeout(self):
-        with mock.patch.object(agent, "log") as log:
-            agent.wait_booted(self.flag, timeout=0.01)
-        log.assert_called_once()
-        self.assertTrue(agent._booted.is_set())
+    def test_every_tenant_op_is_held_until_the_flag(self):
+        ran, tenant_ops = [], sorted(set(agent.OPS) - agent.EARLY_OPS)
+        fakes = {op: lambda req, send: (ran.append(req["op"]), send({"ok": True})) for op in tenant_ops}
+        with mock.patch.dict(agent.OPS, fakes):
+            conns = []
+            for op in tenant_ops:
+                host, guest = socket.socketpair()
+                self.addCleanup(host.close)
+                host.settimeout(10)
+                threading.Thread(target=agent.handle_conn, args=(guest,), daemon=True).start()
+                host.sendall((json.dumps({"op": op}) + "\n").encode())
+                conns.append(host)
+            time.sleep(0.3)
+            self.assertEqual(ran, [], "ran before the guest was up")
+            open(self.flag, "w").close()
+            for host in conns:
+                self.assertTrue(json.loads(host.recv(4096))["ok"])
+        self.assertEqual(sorted(ran), tenant_ops)
+
+    def test_a_boot_that_never_finishes_is_refused_and_can_still_recover(self):
+        with mock.patch.object(agent, "BOOTED_TIMEOUT_S", 0.01):
+            self.ask({"op": "exec", "argv": ["true"], "user": None})
+            self.assertEqual(json.loads(self.replies.readline())["code"], "not_ready")
+        self.assertFalse(agent._booted.is_set())
+        open(self.flag, "w").close()
+        self.ask({"op": "exec", "argv": ["true"], "user": None})
+        self.assertEqual(json.loads(self.replies.readline())["exit"], 0)
 
 
 class ManagedEnvSetupTest(unittest.TestCase):

@@ -156,13 +156,18 @@ jobs:
           sudo bench/kernel/install-images.sh "$BENCH_STATE" base=/mnt/base head=/mnt/head
       - name: Cold create A/B, boot timelines
         env:
-          SAMPLES: ${{ inputs.samples || 12 }}
+          SAMPLES: ${{ inputs.samples || 16 }}
         run: |
           . "$BENCH_WORK/env"
           python3 bench/kernel/boot.py --samples "$SAMPLES" --out out/boot
           diff /mnt/base/vmlinux.config /mnt/head/vmlinux.config >out/boot/config.diff || true
           lscpu >out/boot/host.txt; uname -a >>out/boot/host.txt; free -m >>out/boot/host.txt
           cat out/boot/report.md >>"$GITHUB_STEP_SUMMARY"
+      - name: First exec after create, restore, fork and fresh boot finds a guest that is up
+        if: success() || failure()
+        run: |
+          . "$BENCH_WORK/env"
+          python3 bench/kernel/ready.py --image head --out out/boot/ready.json
       - name: boatd log on failure
         if: failure()
         run: sudo tail -n 80 "$BENCH_WORK/boatd.log"

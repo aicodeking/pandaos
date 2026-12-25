@@ -7,6 +7,7 @@ production host. Results that led to a decision are in `results/`.
 |---|---|
 | `install-images.sh` | puts the two guest builds into boatd as images `base` and `head`, each with a `-debug` twin that adds `initcall_debug` |
 | `boot.py` | cold create A/B, samples alternating (ABBA); idle RSS, exec latency, disk throughput; a boot timeline per image as raw guest output |
+| `ready.py` | the first exec after a create, memory restore, fork and fresh boot finds a guest that is up, with its whole disk |
 | `hostab.py` | one host kernel setting on and off in turn (sched_ext, THP, MGLRU) while some VMs compile and others answer `exec` |
 | `test_kernel_bench.py` | parsing, the decision rule and `check-config.py` |
 
