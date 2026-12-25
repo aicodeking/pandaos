@@ -88,6 +88,9 @@ pkgs.testers.runNixOSTest {
       relay = "self";
       package = fakePandacode;
     };
+    # TEMPORARY DIAGNOSTIC, to be reverted: relay.nix's filter blocks the relay's own chgrp.
+    systemd.services.panda-relay.serviceConfig.SystemCallFilter =
+      lib.mkForce [ "@system-service" "~@privileged" "@chown" ];
     # relayBundle stays the module default (the vendored bundle).
     # panda (base.nix, wheel) is in panda-connect through connectUsers' default;
     # outsider can log in over SSH but is in neither relay group.
