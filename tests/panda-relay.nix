@@ -128,6 +128,8 @@ pkgs.testers.runNixOSTest {
       # Code-less TCP checks reuse one device id, so each replaces the last: the relay
       # allows 3 pending requests per client address (127.0.0.1 here).
       tcp_retry = "--device-id 0d7c5e2a-8f1b-4c3d-9e6a-5b4c3d2e1f00"
+      # ssh -n (or </dev/null) below: the driver sends its commands over the shell's stdin,
+      # which ssh would otherwise share; a run hung there after ssh had already exited.
       ssh_opts = (
           "-i /root/id_snakeoil -o BatchMode=yes -o StrictHostKeyChecking=no"
           " -o UserKnownHostsFile=/dev/null -o ExitOnForwardFailure=yes"
@@ -364,8 +366,8 @@ pkgs.testers.runNixOSTest {
           # What PandaCode does: read the connect secret over SSH (<socket dir>/relay-secret),
           # then forward a local port to the socket. The relay id file (<socket dir>/relay-id)
           # it reads only to check a TCP forward reaches this relay; both are group-readable.
-          assert client.succeed(f"ssh {ssh_opts} panda@machine cat {id_file}").strip() == info["id"]
-          secret = client.succeed(f"ssh {ssh_opts} panda@machine cat $(dirname {tunnel_sock})/relay-secret").strip()
+          assert client.succeed(f"ssh -n {ssh_opts} panda@machine cat {id_file}").strip() == info["id"]
+          secret = client.succeed(f"ssh -n {ssh_opts} panda@machine cat $(dirname {tunnel_sock})/relay-secret").strip()
           assert secret == connect_secret
           # -f keeps ssh's stdio; without the redirects the driver would wait on it forever.
           client.succeed(f"ssh {ssh_opts} -f -N -L ${toString tunnelPort}:{tunnel_sock} panda@machine </dev/null >/dev/null 2>&1")
@@ -518,7 +520,7 @@ pkgs.testers.runNixOSTest {
           assert "No pairing requests waiting." in machine.succeed("panda-connect pending")
           assert len(devices()) == before and host_online("machine"), devices()
           assert machine.succeed(f"stat -c '%a %U %G' {secret_file}").strip() == "640 panda-relay panda-connect"
-          new_secret = client.succeed(f"ssh {ssh_opts} panda@machine cat {secret_file}").strip()
+          new_secret = client.succeed(f"ssh -n {ssh_opts} panda@machine cat {secret_file}").strip()
           assert re.fullmatch(r"[A-Za-z0-9_-]{43}", new_secret) and new_secret != secret
           # The old secret is refused at the start; the new one approves without a code.
           res = pair_json(client.succeed(f"{pair_client} {tunnel_url} --secret={secret}"))
@@ -624,9 +626,9 @@ pkgs.testers.runNixOSTest {
 
       with subtest("tunnel socket and relay id: refused outside panda-connect"):
           # outsider logs in fine, but sshd connects to the socket as outsider: EACCES.
-          client.succeed(f"ssh {ssh_opts} outsider@machine true")
-          client.fail(f"ssh {ssh_opts} outsider@machine cat {id_file}")
-          client.fail(f"ssh {ssh_opts} outsider@machine cat {secret_file}")
+          client.succeed(f"ssh -n {ssh_opts} outsider@machine true")
+          client.fail(f"ssh -n {ssh_opts} outsider@machine cat {id_file}")
+          client.fail(f"ssh -n {ssh_opts} outsider@machine cat {secret_file}")
           client.succeed(f"ssh {ssh_opts} -f -N -L ${toString (tunnelPort + 1)}:{tunnel_sock} outsider@machine </dev/null >/dev/null 2>&1")
           client.wait_for_open_port(${toString (tunnelPort + 1)})
           client.fail("curl -sS --max-time 10 http://127.0.0.1:${toString (tunnelPort + 1)}/v1/relay")
