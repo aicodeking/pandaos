@@ -348,8 +348,8 @@ func (c Config) validate() error {
 	if c.WarmSpares < 0 || (c.WarmSpares > 0 && !c.WarmPool) {
 		return fmt.Errorf("warmSpares must be >= 0 and needs warmPool")
 	}
-	if c.UffdRestore && (c.HugePages || c.UntrustedTenants) {
-		return fmt.Errorf("uffdRestore needs hugePages and untrustedTenants off")
+	if c.UffdRestore && c.HugePages {
+		return fmt.Errorf("uffdRestore needs hugePages off")
 	}
 	if c.UplinkSharePct < 0 || c.UplinkSharePct > 100 || c.JailGID < 0 {
 		return fmt.Errorf("uplinkSharePct must be 0-100 and jailGid >= 0")

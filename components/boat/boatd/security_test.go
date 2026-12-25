@@ -435,7 +435,7 @@ func TestUntrustedEveryKeyChecked(t *testing.T) {
 		}
 	}
 	for k := range keys {
-		if k == "untrustedTenants" {
+		if k == "untrustedTenants" || k == "uffdRestore" { // a speed option: nothing is weaker without it
 			continue
 		}
 		r, ok := rules[k]

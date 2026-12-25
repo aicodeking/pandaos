@@ -199,7 +199,7 @@ type procs interface {
 	Alive(pid int, id string) bool
 	Kill(pid int)
 	// StartPager starts the pager of the VMM vmm (pager.go). It ends with that VMM.
-	StartPager(v VM, root string, ws []pageRange, layers []*memLayer, uid, gid, vmm int) (pid int, err error)
+	StartPager(v VM, root string, ws []pageRange, layers []*memLayer, cluster, uid, gid, vmm int) (pid int, err error)
 }
 
 type realProcs struct{ cfg Config }

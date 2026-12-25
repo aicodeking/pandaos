@@ -42,6 +42,7 @@ type fakeHost struct {
 	pagers      map[int]int     // VMM pid -> its pager's
 	dumpPad     []byte          // makes a memory dump whole pages
 	pagerLayers []*memLayer     // of the last StartPager
+	pagerRuns   []pagerRun      // every StartPager
 	failStart   int             // fail the failStart-th process start (1-based; 0 = never)
 	failResume  int             // refuse this many resumes (PATCH /vm Resumed) with 503
 	failSnap    int             // refuse this many snapshot creates like a full team quota (EDQUOT)
@@ -218,11 +219,34 @@ func (h *fakeHost) Alive(pid int, id string) bool {
 	}
 }
 
+// pagerRun is what one pager was given.
+type pagerRun struct {
+	vm, team     string
+	ws           []pageRange
+	marks        []byte // the last byte of the first hotUnit of its memory file and layers
+	cluster, uid int
+}
+
+func newPagerRun(v VM, root string, ws []pageRange, layers []*memLayer, cluster, uid int) pagerRun {
+	r := pagerRun{vm: v.ID, team: v.Team, ws: ws, cluster: cluster, uid: uid}
+	mark := make([]byte, 1)
+	if f, err := os.Open(filepath.Join(root, memFile)); err == nil {
+		defer f.Close()
+		f.ReadAt(mark, hotUnit-1)
+		r.marks = append(r.marks, mark...)
+	}
+	for _, l := range layers {
+		l.f.ReadAt(mark, hotUnit-1)
+		r.marks = append(r.marks, mark...)
+	}
+	return r
+}
+
 // StartPager: a process that ends with its VMM, like the real one.
-func (h *fakeHost) StartPager(v VM, root string, ws []pageRange, layers []*memLayer, uid, gid, vmm int) (int, error) {
+func (h *fakeHost) StartPager(v VM, root string, ws []pageRange, layers []*memLayer, cluster, uid, gid, vmm int) (int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.failPager || len(ws) == 0 {
+	if h.failPager {
 		return 0, fmt.Errorf("fake: no pager")
 	}
 	if h.pagers == nil {
@@ -231,6 +255,7 @@ func (h *fakeHost) StartPager(v VM, root string, ws []pageRange, layers []*memLa
 	h.next++
 	h.vms[h.next] = &fakeFC{h: h, id: v.ID, root: root, pid: h.next, done: make(chan struct{})}
 	h.pagers[vmm], h.pagerLayers = h.next, layers
+	h.pagerRuns = append(h.pagerRuns, newPagerRun(v, root, ws, layers, cluster, uid))
 	return h.next, os.WriteFile(filepath.Join(root, pagerSock), nil, 0o600)
 }
 

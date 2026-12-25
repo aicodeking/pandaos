@@ -22,8 +22,9 @@ import (
 //
 // The guest cannot run without its pager, so the two live and die together. The pager
 // runs in the VM's cgroup (its memory counts there, and it outlives boatd as the VMM
-// does), as the VM's uid, with nothing but the VM's own memory file. It exits with the
-// VMM. If it dies first, boatd kills the VMM: the VM is then stopped, as after a VMM
+// does), as the VM's uid, with nothing but the VM's own memory file, and is locked up like
+// the VMM (lockUp): a guest that took over its VMM can hang or kill its pager, and so
+// itself, and gains nothing from it. It exits with the VMM. If it dies first, boatd kills the VMM: the VM is then stopped, as after a VMM
 // crash, not hung. A restore whose pager does not start maps the file as before.
 
 const (
@@ -33,20 +34,27 @@ const (
 	pagerLog  = "pager.log" // beside it: the offset of every page that faulted, 8 bytes each
 	pagerLogs = 64 << 10    // entries at most
 	pagerWait = 2 * time.Second
-	pagerSays = "pager:" // starts its line in firecracker.log
+	pagerJail = "pager-jail" // in runDir: the empty dir that is every pager's root
+	pagerSaid = 8            // its last lines in firecracker.log that boatd repeats
+
+	pagerCluster = 64 << 10 // copied around a fault
+	pagerSays    = "pager:" // starts its line in firecracker.log
 )
 
 // startPager starts the pager of v's VMM and reports whether the restore can use it.
 func (m *Manager) startPager(v VM, root string, uid, gid, vmm int) bool {
 	ws := loadWS(m.vmDir(v.ID))
-	record := len(ws) == 0 && v.Team == warmTeam       // recordWarmWS: every page faults on its own
-	if !m.cfg.UffdRestore || len(ws) == 0 && !record { // the file mapping's faults are cheaper
+	if !m.cfg.UffdRestore {
 		return false
+	}
+	cluster := pagerCluster
+	if len(ws) == 0 && v.Team == warmTeam { // recordWarmWS: every page faults on its own
+		cluster = wsPage
 	}
 	var pid int
 	var err error
 	m.withHotLayers(filepath.Join(root, memFile), func(layers []*memLayer) {
-		pid, err = m.procs.StartPager(v, root, ws, layers, uid, gid, vmm)
+		pid, err = m.procs.StartPager(v, root, ws, layers, cluster, uid, gid, vmm)
 	})
 	if err == nil {
 		err = os.WriteFile(filepath.Join(m.vmDir(v.ID), pagerPID), []byte(strconv.Itoa(pid)), 0o600)
@@ -72,9 +80,10 @@ func (m *Manager) pagerOf(id string) int {
 	return max(pid, 0)
 }
 
-// pagerFaults lists the pages that the current run of a VM faulted in, in order. The
-// pager wrote it with the VM's uid: a hint like any working set.
-func (m *Manager) pagerFaults(id string) []pageRange {
+// pagerFaults lists what the current run of a VM faulted in, in order: from each fault to
+// the end of its block of around bytes. The pager wrote it with the VM's uid: a hint like
+// any working set.
+func (m *Manager) pagerFaults(id string, around int64) []pageRange {
 	f, err := os.OpenFile(filepath.Join(m.vmDir(id), pagerLog), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil
@@ -83,7 +92,8 @@ func (m *Manager) pagerFaults(id string) []pageRange {
 	b, _ := io.ReadAll(io.LimitReader(f, 8*pagerLogs))
 	out := make([]pageRange, 0, len(b)/8)
 	for ; len(b) >= 8; b = b[8:] {
-		out = append(out, pageRange{int64(binary.NativeEndian.Uint64(b)), wsPage})
+		at := int64(binary.NativeEndian.Uint64(b) & (1<<62 - 1))
+		out = append(out, pageRange{at, around - at%around})
 	}
 	return out
 }
@@ -130,16 +140,26 @@ func (m *Manager) adoptPager(id string, vmm int) bool {
 	return true
 }
 
+// pagerLines are the pager's last lines in a VMM's log. The VMM writes there too, so
+// they may be a guest's: few, short, and never logged unquoted.
+func pagerLines(text string) (out []string) {
+	const longest = 200
+	for _, l := range strings.Split(text, "\n") {
+		if _, said, ok := strings.Cut(l, pagerSays); ok {
+			out = append(out, strings.TrimSpace(said[:min(len(said), longest)]))
+		}
+	}
+	return out[max(len(out)-pagerSaid, 0):]
+}
+
 // reapPager waits for the pager of a dead VMM to be gone, so that the VM's cgroup is empty.
 func (m *Manager) reapPager(id string) {
 	pid := m.pagerOf(id)
 	if pid == 0 {
 		return
 	}
-	for _, l := range strings.Split(tailOf(filepath.Join(m.vmDir(id), "firecracker.log"), 64<<10), "\n") {
-		if _, said, ok := strings.Cut(l, pagerSays); ok {
-			log.Printf("%s: pager%s", id, said)
-		}
+	for _, said := range pagerLines(tailOf(filepath.Join(m.vmDir(id), "firecracker.log"), 64<<10)) {
+		log.Printf("%s: pager %q", id, said)
 	}
 	deadline := time.Now().Add(pagerWait)
 	for i := 0; m.procs.Alive(pid, id); i++ {

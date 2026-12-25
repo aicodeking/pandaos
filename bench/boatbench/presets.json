@@ -25,6 +25,7 @@
   "hostDirtyRatio": 20,
   "allowSMTP": false,
   "warmPool": false,
+  "uffdRestore": true,
   "ksmTeam": ""
  }
 }

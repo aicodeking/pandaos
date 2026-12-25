@@ -107,6 +107,7 @@ func TestPagerServesARealGuest(t *testing.T) {
 			t.Fatalf("page %d differs", i)
 		}
 	}
+	p.giveBack() // the pages not asked for yet still come
 	// The balloon gives pages back, touched and untouched ones: they read as zeros, their neighbours do not.
 	for _, i := range []int{100, 300} {
 		if err := syscall.Madvise(guest[at(i*page):at(i*page)+2*page], syscall.MADV_DONTNEED); err != nil {
@@ -149,7 +150,7 @@ func TestPagerRefusesALayoutOutsideItsFile(t *testing.T) {
 }
 
 func TestStartPagerNeedsTheVMsCgroup(t *testing.T) {
-	if _, err := (realProcs{}).StartPager(VM{ID: "vm-a"}, t.TempDir(), nil, nil, 1, 1, os.Getpid()); err == nil || errors.Is(err, os.ErrNotExist) {
+	if _, err := (realProcs{}).StartPager(VM{ID: "vm-a"}, t.TempDir(), nil, nil, pagerCluster, 1, 1, os.Getpid()); err == nil || errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("started without a cgroup: %v", err)
 	}
 }
@@ -205,6 +206,13 @@ func TestPagerReadsTheLayers(t *testing.T) {
 	s := source(func([]*memLayer) {})
 	if got, runs := read(s); !bytes.Equal(got, want) || runs < 20 {
 		t.Fatalf("the layers differ from the file, or were not read (%d runs)", runs)
+	}
+	p := &pager{mem: source(func([]*memLayer) {})}
+	if p.giveBack(); len(p.mem.files) != 1 {
+		t.Fatal("kept the layers")
+	}
+	if got, _ := read(p.mem); !bytes.Equal(got, want) {
+		t.Fatal("the file differs without its layers")
 	}
 	clear(s.files[0]) // the base covers every page: nothing comes from the file itself
 	if got, _ := read(s); !bytes.Equal(got, want) {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -29,26 +30,27 @@ const (
 	uffdEventRemove    = 0x15
 	uffdMsgLen         = 32
 
-	pagerCluster = 64 << 10  // copied around a fault
-	pagerChunk   = 256 << 10 // of the working set per copy: a fault waits for one at most
-	pagerRetry   = 50 * time.Microsecond
+	pagerChunk = 256 << 10 // of the working set per copy: a fault waits for one at most
+	pagerRetry = 50 * time.Microsecond
 	// Every fault that waits for the disk holds a thread, and the VM's cgroup has 256
 	// (pids.max), while KVM alone may wait for 64 pages per vCPU. The Go runtime aborts
 	// when it cannot start a thread. The queue is longer than the faults a VM can have.
 	pagerWorkers = 16
 	pagerCopiers = 2 // of the working set
 	pagerQueue   = 1 << 16
+	pagerSettle  = 10 * time.Second // after the working set: then it gives back what only the start needed
 
-	pagerFirstLayer = 6        // fd
+	pagerFirstLayer = 7        // fd
 	pagerMaxMsg     = 64 << 10 // Firecracker's description of the guest memory
 
 	pollIn           = 1
 	madvPopulateRead = 22
 )
 
-// StartPager runs a pager for vmm in the VM's cgroup, as the VM's uid. It inherits the
-// listening socket, the memory file and its hot layers, so it opens nothing itself.
-func (p realProcs) StartPager(v VM, root string, ws []pageRange, layers []*memLayer, uid, gid, vmm int) (int, error) {
+// StartPager runs a pager for vmm in the VM's cgroup. It inherits the listening socket,
+// the memory file, its hot layers and a pidfd of the VMM, so it opens nothing itself:
+// it starts in namespaces of its own and locks itself up before it reads any of them.
+func (p realProcs) StartPager(v VM, root string, ws []pageRange, layers []*memLayer, cluster, uid, gid, vmm int) (int, error) {
 	if !p.cfg.cgroupLimits || p.cfg.CgroupParent == "" {
 		return 0, errors.New("needs the VM's cgroup")
 	}
@@ -85,7 +87,17 @@ func (p realProcs) StartPager(v VM, root string, ws []pageRange, layers []*memLa
 		return 0, err
 	}
 	defer faults.Close()
-	extra := []*os.File{sock, mem, faults}
+	jail := filepath.Join(p.cfg.RunDir, pagerJail)
+	if err := os.MkdirAll(jail, 0o555); err != nil {
+		return 0, err
+	}
+	vmmFD, _, e := syscall.Syscall(sysPidfdOpen, uintptr(vmm), 0, 0)
+	if e != 0 {
+		return 0, fmt.Errorf("pidfd_open: %w", e)
+	}
+	life := os.NewFile(vmmFD, "vmm")
+	defer life.Close()
+	extra := []*os.File{sock, mem, faults, life}
 	for _, l := range layers {
 		extra = append(extra, l.f)
 	}
@@ -93,13 +105,13 @@ func (p realProcs) StartPager(v VM, root string, ws []pageRange, layers []*memLa
 	if err != nil {
 		return 0, err
 	}
-	cmd := exec.Command(self, pagerArg, v.ID, strconv.Itoa(vmm), strconv.Itoa(uid))
+	cmd := exec.Command(self, pagerArg, v.ID, jail, strconv.Itoa(uid), strconv.Itoa(gid), strconv.Itoa(cluster))
 	cmd.Dir, cmd.Env = "/", []string{"GOMAXPROCS=4", "GOMEMLIMIT=16MiB"}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(stdin), logf, logf
 	cmd.ExtraFiles = extra
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, UseCgroupFD: true, CgroupFD: int(cg.Fd()),
-		Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
-	if err := cmd.Start(); err != nil {
+		Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWNET | syscall.CLONE_NEWIPC}
+	if err := startNoNewPrivs(cmd); err != nil {
 		return 0, err
 	}
 	go cmd.Wait()
@@ -130,23 +142,23 @@ type guestRegion struct {
 }
 
 // runPager is the pager process: fd 3 listens, fd 4 is the memory file, fd 5 logs the
-// faults, fds from 6 are the layers, stdin has packRanges (no working set: only record).
-// args: VM ID (so that its cmdline names the VM, see Alive), VMM pid, uid.
+// faults, fd 6 is the VMM's pidfd, fds from 7 are the layers, stdin has packRanges.
+// args: VM ID (so that its cmdline names the VM, see Alive), an empty dir to live in,
+// uid, gid, bytes to copy around a fault.
 func runPager(args []string) error {
-	if len(args) != 3 {
-		return errors.New("usage: boatd " + pagerArg + " VM VMM-PID UID")
+	if len(args) != 5 {
+		return errors.New("usage: boatd " + pagerArg + " VM DIR UID GID CLUSTER")
 	}
 	t0 := time.Now()
-	vmm, err1 := strconv.Atoi(args[1])
-	uid, err2 := strconv.Atoi(args[2])
-	if err := errors.Join(err1, err2); err != nil {
+	const vmmFD = 6
+	uid, err1 := strconv.Atoi(args[2])
+	gid, err2 := strconv.Atoi(args[3])
+	cluster, err3 := strconv.Atoi(args[4])
+	if err := errors.Join(err1, err2, err3); err != nil {
 		return err
 	}
-	vmmFD, _, e := syscall.Syscall(sysPidfdOpen, uintptr(vmm), 0, 0)
-	if e == syscall.ESRCH {
-		return nil // it is gone already
-	} else if e != 0 {
-		return fmt.Errorf("pidfd_open: %w", e)
+	if err := lockUp(args[1], uid, gid); err != nil {
+		return fmt.Errorf("locking up: %w", err)
 	}
 	in, err := io.ReadAll(io.LimitReader(os.Stdin, wsMaxFile))
 	if err != nil {
@@ -167,7 +179,7 @@ func runPager(args []string) error {
 	}
 	src := newMemSource(mem, layers)
 	setup := time.Since(t0)
-	uffd, regions, err := acceptVMM(3, int(vmmFD), uid)
+	uffd, regions, err := acceptVMM(3, vmmFD, uid)
 	if err != nil || uffd < 0 {
 		return err
 	}
@@ -176,10 +188,8 @@ func runPager(args []string) error {
 		return err
 	}
 	p.log, p.setup = os.NewFile(5, pagerLog), setup
-	if len(ws) == 0 {
-		p.cluster = p.page
-	}
-	return p.serve(int(vmmFD), ws)
+	p.cluster = max(uint64(cluster)/p.page, 1) * p.page
+	return p.serve(vmmFD, ws)
 }
 
 // packRanges is what the pager reads from stdin: the working set, then each layer's
@@ -350,6 +360,7 @@ type pager struct {
 	logged  int
 	served  atomic.Int64
 	setup   time.Duration // until it could take the VMM's call
+	source  sync.RWMutex  // over mem; written with TryLock only: a waiting writer would stop serve, which its readers wait for
 
 	mu      sync.RWMutex
 	removed []uint64 // bitmap over mem: pages that read as zeros now
@@ -379,7 +390,11 @@ func (p *pager) serve(vmmFD int, ws []pageRange) error {
 			}
 		}()
 	}
-	go p.populate(ws)
+	go func() {
+		p.populate(ws)
+		time.Sleep(pagerSettle)
+		p.giveBack()
+	}()
 	for {
 		if gone, err := waitReadable(p.uffd, vmmFD); gone || err != nil {
 			log.Printf("%s served %d faults in all", pagerSays, p.served.Load())
@@ -433,6 +448,22 @@ func (p *pager) populate(ws []pageRange) {
 	}
 	close(chunks)
 	copiers.Wait()
+}
+
+// giveBack lets go of the layers (the memory file has the same bytes), of the page cache
+// that its mapping holds and of the heap. The guest's own pages stay: they are its RAM.
+func (p *pager) giveBack() {
+	for !p.source.TryLock() {
+		time.Sleep(time.Millisecond)
+	}
+	files := p.mem.files
+	p.mem = newMemSource(files[0], nil)
+	for _, f := range files[1:] {
+		syscall.Munmap(f)
+	}
+	syscall.Madvise(files[0], syscall.MADV_DONTNEED)
+	p.source.Unlock()
+	debug.FreeOSMemory()
 }
 
 // harmless: the page is there already, or the VMM is exiting or unmapped it.
@@ -527,6 +558,8 @@ func (p *pager) serveFault(addr uint64, wait bool) syscall.Errno {
 // While a remove event is unread nothing can be filled: it waits, or returns EAGAIN.
 // n: how far it came.
 func (p *pager) fill(r guestRegion, at, length uint64, pass, wait bool) (n uint64, e syscall.Errno) {
+	p.source.RLock()
+	defer p.source.RUnlock()
 	for n < length {
 		src := p.mem.run(r.Offset+at+n, length-n)
 		// Reads the pages from the disk before mu is taken. An error shows again in the copy.

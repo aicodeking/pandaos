@@ -103,7 +103,7 @@ func (m *Manager) recordWarmWS(ctx context.Context, image, size string) error {
 		if err := agentRun(ctx, filepath.Join(m.root(v.ID), vsockUDS), []string{"sh", "-c", policyRehearsal}, 30); err != nil {
 			return err
 		}
-		need = m.pagerFaults(v.ID)
+		need = m.pagerFaults(v.ID, wsPage)
 	}
 	saveWS(dir, need, nil)
 	var n int64

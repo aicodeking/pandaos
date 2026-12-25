@@ -89,6 +89,14 @@ jobs:
           cache: false
       - name: Linux-only boatd tests (the nix sandbox may lack userfaultfd)
         run: cd components/boat/boatd && go test -count=20 -run 'TestPager|Hot|Resident|SetPages' . && go test -v -race -run 'TestPager(Serves|UnderLoad)' .
+      - name: The pager's jail (needs root)
+        run: |
+          cd components/boat/boatd
+          for cgo in 0 1; do
+            CGO_ENABLED=$cgo go test -c -o "$RUNNER_TEMP/boatd.test" .
+            sudo "$RUNNER_TEMP/boatd.test" -test.v -test.count=5 -test.run TestPagerIsLockedUp | tee "$RUNNER_TEMP/jail.txt"
+            [ "$(grep -c '^--- PASS' "$RUNNER_TEMP/jail.txt")" = 5 ]
+          done
       - id: plan
         name: Preset matrix
         env:

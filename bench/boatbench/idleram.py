@@ -3,9 +3,10 @@
 
     idleram.py N OUT.json     # BOAT_URL and BOAT_KEY as for boatbench.py
 
-Creates N VMs, lets them idle, then stops and resumes each. After both steps: the drop
-of MemAvailable since the start, and each VM cgroup's anonymous and file memory. A spare
-(warmSpares) has a cgroup too: it is part of what the N VMs cost.
+Creates N VMs, lets them idle, then stops and resumes each. After both steps, 20 s and
+60 s idle: the drop of MemAvailable since the start, each VM cgroup's anonymous and file
+memory, and each pager's own memory (uffdRestore). A spare (warmSpares) has a cgroup too:
+it is part of what the N VMs cost.
 """
 import glob
 import json
@@ -16,7 +17,7 @@ import time
 import boatbench
 import drivers
 
-IDLE_S = 20
+IDLE_S = (20, 60)  # sampled after so long without a request
 CGROUPS = "/sys/fs/cgroup/boat-bench/vm-*/memory.stat"
 
 
@@ -41,16 +42,36 @@ def cgroups():
     return out
 
 
+def pagers():
+    """Private memory of each pager process: the heap and the page tables."""
+    out = {}
+    for path in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            with open(path) as f:
+                argv = f.read().split("\0")
+            if len(argv) < 3 or argv[1] != "-pager":
+                continue
+            with open(path.replace("cmdline", "status")) as f:
+                s = {k: int(v.split()[0]) for k, _, v in (ln.partition(":") for ln in f) if k in ("RssAnon", "VmPTE")}
+        except OSError:  # it ended
+            continue
+        out[argv[2]] = round(sum(s.values()) / 1024, 1)
+    return out
+
+
 def sample(start, vms):
-    time.sleep(IDLE_S)
-    cg = cgroups()
-    return {"host_mib_per_vm": round((start - available_mib()) / len(vms), 1), "cgroups": cg,
-            "vms": [v for v in vms if v in cg]}
+    out, waited = {}, 0
+    for idle in IDLE_S:
+        time.sleep(idle - waited)
+        waited, cg = idle, cgroups()
+        out[f"{idle}s"] = {"host_mib_per_vm": round((start - available_mib()) / len(vms), 1), "cgroups": cg,
+                           "pager_mib": pagers(), "vms": [v for v in vms if v in cg]}
+    return out
 
 
 def main(n, out):
     d = drivers.DRIVERS["pandaos"]()
-    time.sleep(IDLE_S)
+    time.sleep(IDLE_S[0])
     start, vms = available_mib(), []
     try:
         for i in range(n):
@@ -69,7 +90,7 @@ def main(n, out):
             d.delete(v)
     with open(out, "w") as f:
         json.dump(res, f, indent=1)
-    print(json.dumps({k: v["host_mib_per_vm"] for k, v in res.items()}))
+    print(json.dumps({k: {t: s["host_mib_per_vm"] for t, s in v.items()} for k, v in res.items()}))
 
 
 if __name__ == "__main__":

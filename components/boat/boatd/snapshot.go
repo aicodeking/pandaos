@@ -226,7 +226,12 @@ func (m *Manager) mergeDiff(v VM, diff, dst string, diffSynced, cloned bool) err
 	if err == nil {
 		need := touchedRanges(base)
 		if m.pagerOf(v.ID) != 0 { // it logs what the guest really asked for
-			need = append(readWS(m.vmDir(v.ID)).Need, m.pagerFaults(v.ID)...)
+			need = readWS(m.vmDir(v.ID)).Need
+			around := int64(wsPage)
+			if len(need) == 0 { // the first resume of a cold boot: keep all that the pager copied
+				around = pagerCluster
+			}
+			need = append(need, m.pagerFaults(v.ID, around)...)
 		}
 		saveWS(m.vmDir(v.ID), need, copied)
 		m.keepHot(v.ID, base, diff, dst, copied)
