@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Where a restored guest's first steps spend their time: `guest_steps.py` (BOAT_URL, BOAT_KEY).
+"""Where a restored guest's first steps spend their time: `guest_steps.py VMLINUX` (BOAT_URL, BOAT_KEY).
 
 Forks and resumes a VM, then runs each program of set_identity and of the SSH policy
 install in the fresh copy, twice: the first run pays for pages the restore has not
 touched, the second shows what the program itself costs. Also prints KVM's fault and exit
 counts (root, debugfs). A diagnostic: it changes no benchmark number.
 """
-import glob
+import bisect
+import collections
+import re
 import subprocess
 import sys
 
@@ -45,6 +47,50 @@ def kvm_stats():
     return dict(line.split(":") for line in out.split() if ":" in line)
 
 
+TRACE = "/sys/kernel/tracing"
+FAULT = re.compile(r"\s(\d+\.\d+): kvm_page_fault: .*?rip (0x)?([0-9a-f]+) address (?:0x)?([0-9a-f]+) error_code (?:0x)?([0-9a-f]+)")
+PROCS = ("for p in /proc/[0-9]*; do read -r s < $p/stat && c=${s#*(} && c=${c%)*} && set -- ${s##*) } && "
+         "echo \"${p#/proc/} $(( ${12} + ${13} )) $c\"; done 2>/dev/null")
+
+
+def root(cmd):
+    return subprocess.run(["sudo", "sh", "-c", cmd], capture_output=True, text=True).stdout
+
+
+def symbols(vmlinux):
+    out = subprocess.run(["nm", "-n", vmlinux], capture_output=True, text=True).stdout
+    syms = [(int(a, 16), n) for a, t, n in (l.split() for l in out.splitlines() if l.count(" ") == 2) if t in "tTwW"]
+    return [a for a, _ in syms], [n for _, n in syms]
+
+
+def traced(what, syms, f):
+    """Runs f and prints when, how and where in the guest its page faults happened."""
+    root(f"cd {TRACE} && echo 65536 > buffer_size_kb && echo > trace && echo 1 > events/kvm/kvm_page_fault/enable && echo 1 > tracing_on")
+    f()
+    text = root(f"cd {TRACE} && echo 0 > events/kvm/kvm_page_fault/enable && cat trace")
+    faults = [(float(m[1]), int(m[3], 16), int(m[4], 16) >> 12, int(m[5], 16)) for m in map(FAULT.search, text.splitlines()) if m]
+    print(f"\n## faults of {what}: {len(faults)}, {len({f[2] for f in faults})} distinct pages")
+    if not faults:
+        print(text[-600:])
+        return
+    t0, bins, kinds, where = faults[0][0], collections.Counter(), collections.Counter(), collections.Counter()
+    seen = set()
+    for t, rip, gfn, err in faults:
+        bins[int((t - t0) * 50)] += 1
+        kinds[("write" if err & 2 else "exec" if err & 16 else "read") + (" again" if gfn in seen else "")] += 1
+        seen.add(gfn)
+        i = bisect.bisect_right(syms[0], rip) - 1
+        where[syms[1][i] if rip >> 47 and i >= 0 else "user space"] += 1
+    print("kind:", dict(kinds.most_common()))
+    print("per 20 ms:", " ".join(str(bins[i]) for i in range(max(bins) + 1)))
+    print("where:", ", ".join(f"{n} {c}" for n, c in where.most_common(25)))
+
+
+def cpu(d, vm):
+    out = d.exec(vm, PROCS)[1]
+    return {l.split(" ", 1)[0]: (int(l.split(" ", 2)[1]), l.split(" ", 2)[2]) for l in out.splitlines() if l.count(" ") >= 2}
+
+
 def shown(before, after):
     return " ".join(f"{k}={int(after[k]) - int(before.get(k, 0))}" for k in sorted(after))
 
@@ -54,7 +100,16 @@ def main():
     vm = d.create("steps")
     child = None
     try:
+        syms = symbols(sys.argv[1])
         d.exec(vm, "true")
+        for name, f in (("stop", lambda: d.stop(vm)), ("resume", lambda: d.resume(vm)), ("exec true", lambda: d.exec(vm, "true"))):
+            traced(name, syms, f)
+        c0 = cpu(d, vm)
+        d.stop(vm)
+        d.resume(vm)
+        c1 = cpu(d, vm)
+        used = sorted(((t - c0.get(p, (0,))[0], n) for p, (t, n) in c1.items()), reverse=True)
+        print("\nguest CPU ticks (10 ms) across stop+resume:", ", ".join(f"{n} {t}" for t, n in used if t > 0))
         d.stop(vm)
         k0 = kvm_stats()
         d.resume(vm)
