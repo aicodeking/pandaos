@@ -25,5 +25,6 @@ jobs:
           for b in plain race; do for p in 1 2 3 4 5 6; do
             /tmp/$b -test.run 'TestR36AIProxyDrainsAfterClientAbort$' -test.count 200 >/tmp/$b.$p.log 2>&1 &
           done; wait; done
+          for b in plain race; do /tmp/$b -test.run "TestR36AIHeld" -test.count 200 >/tmp/$b.held.log 2>&1 || true; done
           for f in /tmp/*.log; do echo "$f pass-or-fail: $(tail -1 "$f") failures: $(grep -c -e '--- FAIL' "$f")"; done
           grep -h -B1 -e '--- FAIL' /tmp/*.log | head -20
