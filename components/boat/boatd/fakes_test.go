@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -178,6 +179,10 @@ func (h *fakeHost) Start(v VM, root string, uid, gid int) (int, <-chan struct{},
 	f.pid = pid
 	h.vms[pid] = f
 	h.mu.Unlock()
+	// Like the jailer: the pid is on disk before boatd has it.
+	if err := os.WriteFile(filepath.Join(root, "firecracker.pid"), []byte(strconv.Itoa(pid)), 0o600); err != nil {
+		return 0, nil, err
+	}
 	return pid, f.done, nil
 }
 

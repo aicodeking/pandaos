@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"strings"
@@ -396,12 +397,15 @@ func waitAgent(ctx context.Context, sock string, d time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
 	bo := newPollBackoff(time.Millisecond, 20*time.Millisecond)
-	for {
+	for try, t0 := 1, time.Now(); ; try++ {
 		c, cc := context.WithTimeout(ctx, 2*time.Second)
 		_, err := agentCall(c, sock, map[string]string{"op": "health"})
 		cc()
 		if err == nil {
 			return nil
+		}
+		if try == 1 {
+			log.Printf("%s: agent did not answer at once (%s): %v", sock, time.Since(t0).Round(time.Millisecond), err)
 		}
 		timer := time.NewTimer(bo.next())
 		select {

@@ -108,7 +108,18 @@ func TestSSHRoutesFailurePropagates(t *testing.T) {
 
 // Dedicated unprivileged vsock-protocol peer. It attests policy installation,
 // without running guest commands or changing host networking.
+// It is an old agent, without the ssh_policy op.
 func sshPolicyPeer(t *testing.T, m *Manager, v VM, respond func(map[string]any) []map[string]any) *atomic.Int32 {
+	t.Helper()
+	return agentPeer(t, m, v, func(q map[string]any) []map[string]any {
+		if q["op"] == "ssh_policy" {
+			return []map[string]any{{"error": "unknown op: 'ssh_policy'"}}
+		}
+		return respond(q)
+	})
+}
+
+func agentPeer(t *testing.T, m *Manager, v VM, respond func(map[string]any) []map[string]any) *atomic.Int32 {
 	t.Helper()
 	var healthCalls atomic.Int32
 	if err := os.MkdirAll(m.root(v.ID), 0700); err != nil {

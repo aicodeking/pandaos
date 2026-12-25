@@ -141,7 +141,11 @@ func TestWarmTemplate(t *testing.T) {
 		t.Fatal("no template yet: the first create boots cold")
 	}
 	eventually(t, "template", func() bool { return m.warmTemplate(img, size) != "" })
-	eventually(t, "builder deleted", func() bool { return len(m.list(warmTeam)) == 0 })
+	eventually(t, "build ended", func() bool { // the working-set run outlives warm.json; cfg changes below
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return len(m.warming) == 0
+	})
 	b, err := m.Create(ctx, CreateReq{Team: "t"})
 	if err != nil {
 		t.Fatal(err)

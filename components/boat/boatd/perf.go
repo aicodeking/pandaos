@@ -511,6 +511,9 @@ func (m *Manager) memoryPressure(ctx context.Context) {
 	if !low && (!m.ballooned || avail < 2*m.cfg.HostReserveMiB) {
 		return // hysteresis: hold the balloons until there is twice the reserve
 	}
+	if low {
+		m.dropSpares(anySpare)
+	}
 	m.ballooned = low
 	m.balloonPct = min(balloonMaxPct, m.balloonPct+balloonStepPct)
 	if !low {
@@ -669,6 +672,16 @@ func (m *Manager) ensureWarm(ctx context.Context, image, size string) {
 }
 
 func (m *Manager) buildWarm(ctx context.Context, image, size string) error {
+	if err := m.saveTemplate(ctx, image, size); err != nil {
+		return err
+	}
+	if err := m.recordWarmWS(ctx, image, size); err != nil { // a host too full for one more VM, say
+		log.Printf("warm %s@%s: no working set recorded: %v", image, size, err)
+	}
+	return nil
+}
+
+func (m *Manager) saveTemplate(ctx context.Context, image, size string) error {
 	v, err := m.createFrom(ctx, CreateReq{Team: warmTeam, Image: image, Size: size}, "")
 	if err != nil {
 		return err
@@ -691,6 +704,7 @@ func (m *Manager) buildWarm(ctx context.Context, image, size string) error {
 	if _, err := agentCall(ctx, sock, map[string]any{"op": "sync", "drop_caches": true}); err != nil {
 		log.Printf("warm: sync: %v", err)
 	}
+	m.rehearse(ctx, v, sock)
 	select { // the kernel reports free pages about 2 s after they are freed
 	case <-time.After(m.warmSettle):
 	case <-ctx.Done():

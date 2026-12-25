@@ -43,6 +43,9 @@ func (m *Manager) CreateBatch(ctx context.Context, r CreateReq) ([]VM, error) {
 	}
 	t0 := time.Now()
 	vms, err := m.allocBatch(bases)
+	if err != nil && m.yieldSpares(err) {
+		vms, err = m.allocBatch(bases)
+	}
 	if err != nil {
 		return nil, p.admission(err)
 	}

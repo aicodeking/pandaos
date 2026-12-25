@@ -40,7 +40,9 @@ func (m *Manager) takeSnapshot(ctx context.Context, v VM, fsync bool) (VM, error
 	if err != nil {
 		return v, err
 	}
+	t0 := time.Now()
 	nv, err := m.installSnapshot(v, diff, fsync)
+	stage(ctx, "dump.install", t0)
 	if err != nil {
 		m.setMemLimits(v)
 	}
@@ -54,7 +56,7 @@ func (m *Manager) dumpSnapshot(ctx context.Context, v VM, fsync bool) (bool, uin
 	root := m.root(v.ID)
 	t0 := time.Now()
 	m.guestSync(ctx, v)
-	t1 := time.Now()
+	t1 := stage(ctx, "dump.guestsync", t0)
 	releaseDump, err := m.acquireDumpSlot(ctx)
 	if err != nil {
 		return false, 0, err
@@ -64,7 +66,7 @@ func (m *Manager) dumpSnapshot(ctx context.Context, v VM, fsync bool) (bool, uin
 	if err := fc.pause(ctx); err != nil {
 		return false, 0, err
 	}
-	t2 := time.Now()
+	t2 := stage(ctx, "dump.pause", t1)
 	diff := m.cfg.DiffSnapshots && v.DiffOK
 	noCompress(root) // a VM from before makeStoreDir set it
 	os.Remove(filepath.Join(root, memNew))
@@ -87,6 +89,7 @@ func (m *Manager) dumpSnapshot(ctx context.Context, v VM, fsync bool) (bool, uin
 		m.failSnapshot(v)
 		return false, 0, err
 	}
+	stage(ctx, "dump.write", t2)
 	written := allocatedBytes(filepath.Join(root, snapDiff)) + allocatedBytes(filepath.Join(root, memNew))
 	log.Printf("%s: snapshot (%s) sync=%dms pause=%dms write=%dms written=%dMiB", v.ID, map[bool]string{true: "diff", false: "full"}[diff],
 		t1.Sub(t0).Milliseconds(), t2.Sub(t1).Milliseconds(), time.Since(t2).Milliseconds(), written>>20)
@@ -153,6 +156,7 @@ func replaceMem(stage, mem string) error {
 func (m *Manager) mergeDiff(v VM, diff, dst string, diffSynced bool) error {
 	base := filepath.Join(m.root(v.ID), memFile)
 	if !exists(base) {
+		saveWS(m.vmDir(v.ID), nil) // of an earlier boot; and what was just dumped is in the page cache
 		if err := os.Rename(diff, dst); err != nil {
 			return err
 		}
@@ -184,6 +188,9 @@ func (m *Manager) mergeDiff(v VM, diff, dst string, diffSynced bool) error {
 	}
 	t2 := time.Now()
 	err := m.copyExtents(diff, dst)
+	if err == nil { // both files are clean here: SEEK_DATA is cheap
+		saveWS(m.vmDir(v.ID), append(touchedRanges(base), fileRanges(diff)...))
+	}
 	log.Printf("%s: merge reflink=%dms flush=%dms copy=%dms", v.ID, t1.Sub(t0).Milliseconds(), t2.Sub(t1).Milliseconds(), time.Since(t2).Milliseconds())
 	return err
 }
@@ -505,6 +512,7 @@ func (m *Manager) freeze(ctx context.Context, v VM, dst string, reprovisionSSH b
 	// (reprovisionSSH), use the transient SSH-only pause-fence so live parent
 	// sessions stay in routes.json and installSSHPolicy takes the rotate-token
 	// fast path with 0 full nft reloads. Unready VMs always take full quarantine.
+	tf := time.Now()
 	pauseFence := reprovisionSSH && v.SSHPolicyReady && len(v.sshConfig) > 0 && v.sshHelperDigest != ""
 	if pauseFence {
 		if err := m.quarantineSSHPause(v); err != nil {
@@ -515,6 +523,7 @@ func (m *Manager) freeze(ctx context.Context, v VM, dst string, reprovisionSSH b
 			return false, err
 		}
 	}
+	stage(ctx, "freeze.fence", tf)
 	diff, generation, err := m.dumpSnapshot(ctx, v, false)
 	t0 := time.Now()
 	if err == nil {
@@ -523,8 +532,9 @@ func (m *Manager) freeze(ctx context.Context, v VM, dst string, reprovisionSSH b
 			m.failSnapshot(v)
 		}
 	}
-	t1 := time.Now()
+	t1 := stage(ctx, "freeze.disk", t0)
 	rerr := resumeAfterSnapshot(context.WithoutCancel(ctx), newFC(filepath.Join(root, apiSock)))
+	tr := stage(ctx, "freeze.resume", t1)
 	resumeFailed := rerr != nil
 	if resumeFailed && pauseFence {
 		if qerr := m.quarantineSSH(v); qerr != nil {
@@ -534,6 +544,7 @@ func (m *Manager) freeze(ctx context.Context, v VM, dst string, reprovisionSSH b
 	if rerr == nil && !reprovisionSSH {
 		rerr = m.restoreSSHAfterPause(context.WithoutCancel(ctx), v)
 	}
+	tr = stage(ctx, "freeze.unfence", tr)
 	if rerr != nil {
 		log.Printf("%s: resume after snapshot: %v", v.ID, rerr)
 		if err == nil {
@@ -554,6 +565,7 @@ func (m *Manager) freeze(ctx context.Context, v VM, dst string, reprovisionSSH b
 	}
 	// The rest is immutable (root/mem is only ever renamed over): no need to stay paused.
 	_, err = m.installSnapshot(v, diff, false)
+	tr = stage(ctx, "freeze.install", tr)
 	if err == nil {
 		err = m.cp(filepath.Join(root, kernFile), filepath.Join(dst, kernFile))
 	}
@@ -564,6 +576,7 @@ func (m *Manager) freeze(ctx context.Context, v VM, dst string, reprovisionSSH b
 		err = m.cp(filepath.Join(root, snapState), filepath.Join(dst, vmstate)) // VM dirs may be subvolumes: no rename
 	}
 	os.Remove(filepath.Join(root, snapState))
+	stage(ctx, "freeze.copy", tr)
 	go m.settleAfterDump(v, generation)
 	log.Printf("%s: freeze disk=%dms rest=%dms", v.ID, t1.Sub(t0).Milliseconds(), time.Since(t1).Milliseconds())
 	return err == nil, err
@@ -605,7 +618,9 @@ func (m *Manager) createSnapshot(ctx context.Context, vmID, name string, pending
 	return m.createSnapshotOpts(ctx, vmID, name, pending, false)
 }
 
-func (m *Manager) createSnapshotOpts(ctx context.Context, vmID, name string, pending, reprovisionSSH bool) (Snapshot, error) {
+func (m *Manager) createSnapshotOpts(ctx context.Context, vmID, name string, pending, reprovisionSSH bool) (_ Snapshot, err error) {
+	ctx, end := startOp(ctx, "snapshot")
+	defer func() { end(vmID, err) }()
 	if len(name) > 128 {
 		return Snapshot{}, errf(400, "name too long")
 	}
@@ -642,6 +657,9 @@ func (m *Manager) createSnapshotOpts(ctx context.Context, vmID, name string, pen
 	}
 	dir := m.snapDir(s.ID)
 	s.HasMem, err = m.freeze(ctx, v, dir, reprovisionSSH)
+	if s.HasMem {
+		copyWS(m.vmDir(v.ID), dir)
+	}
 	s.Unsynced = s.HasMem
 	if err == nil {
 		// No fsync here: 3-4 s behind a dump in writeback. syncSaved persists it.
@@ -736,6 +754,14 @@ type reservation struct {
 }
 
 func (m *Manager) reserve(team string, snaps int, bytes int64) (*reservation, error) {
+	r, err := m.tryReserve(team, snaps, bytes)
+	if err != nil && m.yieldSpares(err) {
+		return m.tryReserve(team, snaps, bytes)
+	}
+	return r, err
+}
+
+func (m *Manager) tryReserve(team string, snaps int, bytes int64) (*reservation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.storageQuotaLocked(team, 0, snaps, bytes); err != nil {
@@ -1041,7 +1067,9 @@ func (m *Manager) storage() (map[string]*teamStorage, diskSpace) {
 	}
 	vms := make([]VM, 0, len(m.vms))
 	for _, v := range m.vms {
-		vms = append(vms, v)
+		if !v.Spare {
+			vms = append(vms, v)
+		}
 	}
 	snaps := make([]Snapshot, 0, len(m.snaps))
 	for _, s := range m.snaps {
