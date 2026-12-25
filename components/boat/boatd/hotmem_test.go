@@ -103,7 +103,7 @@ func TestHotLayersEndWithTheirFile(t *testing.T) {
 	first := mergeRandom(t, m, v, rnd)
 	old := layersOf(m, first)
 	mem := mergeRandom(t, m, v, rnd)
-	link, clone := filepath.Join(t.TempDir(), "link"), filepath.Join(t.TempDir(), "clone")
+	link, clone := filepath.Join(m.vmDir(v.ID), "link"), filepath.Join(m.vmDir(v.ID), "clone")
 	if err := os.Link(mem, link); err != nil {
 		t.Fatal(err)
 	}
