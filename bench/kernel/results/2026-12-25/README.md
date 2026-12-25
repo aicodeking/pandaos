@@ -6,7 +6,8 @@ are next to each `report.md`.
 
 ## Cold create to the end of the first tenant exec
 
-Target 1.5x: **missed**. The last guest gives 1.42x on one runner and 1.50x on another.
+Target 1.5x: **missed**, by a hair: the last guest (2eb31f6) gives 1.49x and 1.51x paired, 1.49x by
+medians on both runners, and both intervals start below 1.5.
 
 | run | commit | runner CPU | n | base s, median [range] | head s, median [range] | paired ratio [95% CI] |
 |---|---|---|---|---|---|---|
@@ -15,12 +16,20 @@ Target 1.5x: **missed**. The last guest gives 1.42x on one runner and 1.50x on a
 | 51776675660 | cb2f9e0 | Xeon 6975P-C | 20 | 1.545 [1.507-2.305] | 1.091 [1.025-1.132] | 1.43 [1.41-1.46] |
 | 51779514972 | aab7d1f | EPYC 7763 | 20 | 2.041 [2.000-2.135] | 1.372 [1.324-1.420] | 1.50 [1.47-1.51] |
 | 51782997962 | 4b12e38 | EPYC 9V45 | 20 | 1.505 [1.436-2.186] | 1.053 [1.005-1.240] | 1.42 [1.39-1.46] |
+| 51786116230 | 640e77b (guest of aab7d1f) | Xeon 8573C | 20 | 1.924 [1.824-4.256] | 1.395 [1.295-2.081] | 1.41 [1.36-1.57] |
+| 51811236847 | 2eb31f6 | EPYC 7763 | 20 | 2.034 [1.957-2.115] | 1.367 [1.325-1.411] | 1.51 [1.47-1.52] |
+| 51811236847 | 2eb31f6 | Xeon 6975P-C | 20 | 1.555 [1.505-2.283] | 1.044 [1.008-1.078] | 1.49 [1.48-1.55] |
 
 `boot-aa` is main against main (n=12): 1.522 and 1.477 s, before `boot.py` waited for an idle host.
 Earlier A/B runs without that wait are not used: both sides had rounds 3 to 4 times slower.
 
-What is left is mostly the Python agent's start, and `set_identity`: its ssh `systemctl` calls now
-run during the boot and take 48 ms (138 ms on the slower runner) instead of 28 (41).
+What is left is mostly the Python agent's start, and `set_identity`: 52 and 107 ms against 27 and 40
+on main. 2eb31f6 makes no `systemctl` call when `/run/boat/booted` is missing once the new host keys
+are written, but that is rarely so: in most samples the guest finishes booting at about the moment the
+agent answers. sshd is then just starting and has to be restarted.
+
+Host keys and network set up side by side in `set_identity`: 1.00 [0.98-1.02] and 1.00 [0.99-1.02]
+of the time to the first exec (n=12 each, `parallel-report.md`). Not kept.
 
 ## Costs elsewhere, last guest (10 VMs a side, 2,000 execs)
 
