@@ -36,23 +36,23 @@ type fakeHost struct {
 	ctErr       error
 	nftAtStart  map[string]string // ruleset in force when each VM's process started
 	idleS       float64
-	hangOps     map[string]bool // agent ops the guest never answers
-	starts      int             // processes started
-	failPager   bool            // no pager starts
-	pagers      map[int]int     // VMM pid -> its pager's
-	dumpPad     []byte          // makes a memory dump whole pages
-	pagerLayers []*memLayer     // of the last StartPager
-	pagerRuns   []pagerRun      // every StartPager
-	failStart   int             // fail the failStart-th process start (1-based; 0 = never)
-	failResume  int             // refuse this many resumes (PATCH /vm Resumed) with 503
-	failSnap    int             // refuse this many snapshot creates like a full team quota (EDQUOT)
-	slowGo      chan struct{}   // "slow" execs (sessions) send their end once this is closed
-	loseExec    int             // ignore this many exec requests (lost in a vsock reset)
-	execKilled  map[string]bool // execs (by argv[0]) the agent reports timed out and killed
-	frames      uint64          // what every tap has counted
-	dieAfter    []func(*fakeFC) // run by the next loads just before they answer
+	hangOps     map[string]bool    // agent ops the guest never answers
+	starts      int                // processes started
+	failPager   bool               // no pager starts
+	pagers      map[int]int        // VMM pid -> its pager's
+	dumpPad     []byte             // makes a memory dump whole pages
+	pagerLayers []*memLayer        // of the last StartPager
+	pagerRuns   []pagerRun         // every StartPager
+	failStart   int                // fail the failStart-th process start (1-based; 0 = never)
+	failResume  int                // refuse this many resumes (PATCH /vm Resumed) with 503
+	failSnap    int                // refuse this many snapshot creates like a full team quota (EDQUOT)
+	slowGo      chan struct{}      // "slow" execs (sessions) send their end once this is closed
+	loseExec    int                // ignore this many exec requests (lost in a vsock reset)
+	execKilled  map[string]bool    // execs (by argv[0]) the agent reports timed out and killed
+	frames      uint64             // what every tap has counted
+	dieAfter    []func(*fakeFC)    // run by the next loads just before they answer
 	onUffd      func(*fakeFC) bool // run by every paged load first; true: Firecracker refuses it
-	sockDelay   time.Duration   // the API socket appears this long after the start (a stalled fs)
+	sockDelay   time.Duration      // the API socket appears this long after the start (a stalled fs)
 }
 
 func init() { quotaCtl = func(string) error { return nil } }

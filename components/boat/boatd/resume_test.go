@@ -267,7 +267,8 @@ func TestBoatdKilledBeforeTheLoad(t *testing.T) {
 	m, h, id := stoppedVM(t, nil)
 	eventually(t, "the snapshot to be durable", func() bool { return onDisk(t, m, id).SnapSynced })
 	killedAt(t, m, h, id, "fence")
-	os.Remove(filepath.Join(m.vmDir(id), loadMark)) // as if it had not got that far
+	eventually(t, "the load mark", func() bool { return m.mayHaveRun(id) }) // written beside the start: it would come after the remove
+	os.Remove(filepath.Join(m.vmDir(id), loadMark))                         // as if it had not got that far
 	m2 := nextBoatd(t, m, h)
 	keepsData(t, m2, id)
 	if loads, _ := h.loads(id); loads != 1 {
