@@ -1,13 +1,12 @@
 [Unit]
 Description=Grow the root ext4 to fill /dev/vda
 DefaultDependencies=no
-After=local-fs.target
-Before=boat-agent.service
+After=systemd-remount-fs.service
+Before=boat-booted.service
 
 [Service]
 Type=oneshot
-# Idempotent and cheap: a fork may get a bigger disk than its parent.
-ExecStart=/usr/sbin/resize2fs /dev/vda
+ExecStart=/usr/local/lib/boat/growfs /dev/vda
 RemainAfterExit=yes
 
 [Install]

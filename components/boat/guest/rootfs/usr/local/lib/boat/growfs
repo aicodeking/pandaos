@@ -1,0 +1,29 @@
+#!/usr/bin/perl
+# Grow the ext4 on DEVICE to fill it. Idempotent: a fork may get a bigger disk than its parent.
+#
+# To checksum the bitmaps of every group it adds, the kernel first reads them, one waited-for
+# 4 KiB read each: 770 for a 51 GiB disk, most of the time of a first boot's grow. They lie
+# together at the start of each flex group (16 groups of 128 MiB, mke2fs's default), so read
+# them into the page cache first, in one go each. Only a hint: wrong or failed reads cost time,
+# nothing else.
+use strict;
+use warnings;
+my $dev = shift // die "usage: growfs DEVICE\n";
+my ($group, $flex, $bitmaps, $buf) = (128 << 20, 2 << 30, 32 * 4096);
+if (open my $f, '<:raw', $dev) {
+    my $size = sysseek $f, 0, 2;
+    my $sb = '';
+    sysseek $f, 1024, 0;
+    sysread $f, $sb, 1024;
+    my $fs = length $sb == 1024 ? unpack('x4 V', $sb) * 4096 : $size;    # s_blocks_count_lo
+    # ponytail: the first TiB only; past that the grow just reads for itself.
+    my $end = $size < 1 << 40 ? $size : 1 << 40;
+    if ($size - $fs >= $group) {
+        for (my $at = (int($fs / $flex) + 1) * $flex; $at < $end; $at += $flex) {
+            sysseek $f, $at, 0;
+            sysread $f, $buf, $bitmaps;
+        }
+    }
+    close $f;
+}
+exec '/usr/sbin/resize2fs', $dev or die "resize2fs: $!\n";

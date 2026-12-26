@@ -1,9 +1,9 @@
 #!/usr/bin/python3 -I
 """Install the managed-env compatibility link without reading legacy contents."""
-import argparse
 import os
 from pathlib import Path
 import stat
+import sys
 
 BOAT_DIR = Path("/etc/boat")
 RUN_DIR = Path("/run")
@@ -44,7 +44,12 @@ def prepare(image_setup=False):
     # Idempotent within one boot: restarting this unit must not erase a fresh push.
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and len(sys.argv) == 1:  # every boot waits for this: no argparse
+    if os.geteuid() != 0:
+        sys.exit("must run as root")
+    prepare()
+elif __name__ == "__main__":
+    import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image-setup", action="store_true",
                         help="discard legacy file/install link during an offline image build")

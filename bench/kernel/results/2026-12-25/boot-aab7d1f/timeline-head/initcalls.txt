@@ -1,0 +1,122 @@
+# initcalls, ms, slowest first (total 140.8 ms in 577 calls)
+  24.996 crypto_algapi_init
+  16.789 ip_auto_config
+  14.846 inet_init
+   8.991 jent_mod_init
+   6.553 nf_conntrack_standalone_init
+   6.172 nf_nat_init
+   5.238 virtio_blk_init
+   5.167 virtio_vsock_init
+   4.000 spawn_ksoftirqd
+   4.000 sock_init
+   4.000 init_vdso
+   4.000 hugepage_init
+   3.932 slab_sysfs_init
+   2.959 inet6_init
+   2.129 msr_init
+   1.485 virtio_net_driver_init
+   1.340 virtio_balloon_driver_init
+   1.219 init_encrypted
+   1.205 virtio_mmio_init
+   1.054 cpuid_init
+   0.926 init_xfs_fs
+   0.908 init_zswap
+   0.865 cacheinfo_sysfs_init
+   0.840 iomap_init
+   0.805 serial8250_init
+   0.804 ged_driver_init
+   0.792 chr_dev_init
+   0.727 kswapd_init
+   0.684 iscsi_transport_init
+   0.644 init_nfs_fs
+   0.611 libcrc32c_mod_init
+   0.606 init_sunrpc
+   0.572 load
+   0.529 blake2s_mod_init
+   0.486 init_pipe_fs
+   0.431 dquot_init
+   0.374 dummy_init_module
+   0.371 selinux_nf_ip_init
+   0.358 ext4_init_fs
+   0.358 crc_t10dif_mod_init
+   0.334 pty_init
+   0.316 amd_uncore_init
+   0.304 pnpacpi_init
+   0.298 init_sel_fs
+   0.281 eventpoll_init
+   0.223 fuse_init
+   0.212 sysctl_core_init
+   0.204 init_frontswap
+   0.200 ptp_kvm_init
+   0.195 bpf_init
+   0.166 perf_event_sysfs_init
+   0.166 mid8250_pci_driver_init
+   0.157 bfq_init
+   0.148 init_hugetlbfs_fs
+   0.145 throtl_init
+   0.143 ip_vs_init
+   0.140 init_mqueue_fs
+   0.138 fscrypt_init
+   0.134 sha256_ssse3_mod_init
+   0.131 percpu_counter_startup
+   0.129 clockevents_init_sysfs
+   0.125 snapshot_device_init
+   0.120 strp_dev_init
+   0.120 init_autofs_fs
+   0.118 loop_init
+   0.115 userfaultfd_init
+   0.111 tun_init
+   0.110 vsock_init
+   0.110 sched_clock_init_late
+   0.108 init_nfs_v4
+   0.098 blkdev_init
+   0.094 topology_sysfs_init
+   0.094 deferred_probe_initcall
+   0.093 hid_init
+   0.086 journal_init
+   0.077 init_tsc_clocksource
+   0.071 cpu_latency_qos_init
+   0.067 init_clocksource_sysfs
+   0.062 sysctl_ipv4_init
+   0.062 pcie_portdrv_init
+# largest gaps between two kernel messages, ms, after which message
+ 204.936 @0.610115 systemd[1]: Initializing machine ID from D-Bus machine ID.
+ 126.443 @0.049759 On node 0, zone DMA: 97 pages in unavailable ranges
+ 111.245 @0.492435     TERM=linux
+ 105.731 @0.220849 smpboot: Total of 4 processors activated (19563.37 BogoMIPS)
+  58.866 @0.985791 systemd-journald[276]: Received client request to flush runtime journal.
+  46.821 @0.001014 Using GB pages for direct mapping
+  33.252 @0.952539 systemd[1]: Started systemd-journald.service - Journal Service.
+  25.001 @0.432098 calling  crypto_algapi_init+0x0/0x7e @ 1
+  22.010 @0.815051 systemd[1]: Queued start job for default target multi-user.target.
+  21.092 @1.044657 EXT4-fs (vda): resizing filesystem from 783616 to 13369344 blocks
+  16.717 @0.457420 calling  ip_auto_config+0x0/0x4a3 @ 1
+  13.641 @0.889857 systemd[1]: Mounted sys-kernel-debug.mount - Kernel Debug File System.
+  13.149 @0.929189 systemd[1]: Finished systemd-sysctl.service - Apply Kernel Variables.
+  11.803 @0.190271 mem auto-init: stack:off, heap alloc:off, heap free:off
+   9.272 @0.849282 systemd[1]: sys-kernel-tracing.mount - Kernel Trace File System was skipped because of an unmet condition check (ConditionPathExists=/sys/kernel/tracing).
+   8.994 @0.380538 calling  jent_mod_init+0x0/0xd2 @ 1
+   8.980 @0.920209 systemd[1]: systemd-tpm2-setup.service - TPM2 SRK Setup was skipped because of an unmet condition check (ConditionSecurity=measured-uki).
+   8.058 @0.212791 .... node  #0, CPUs:      #1 #2 #3
+   7.865 @0.878511 systemd[1]: systemd-tpm2-setup-early.service - TPM2 SRK Setup (Early) was skipped because of an unmet condition check (ConditionSecurity=measured-uki).
+   7.246 @0.944453 systemd[1]: Starting systemd-tmpfiles-setup-dev.service - Create Static Device Nodes in /dev...
+   6.601 @0.909792 systemd[1]: Starting boat-growfs.service - Grow the root ext4 to fill /dev/vda...
+   6.558 @0.406695 calling  nf_conntrack_standalone_init+0x0/0x8a @ 1
+   6.176 @0.413266 calling  nf_nat_init+0x0/0x9b @ 1
+   6.125 @0.357438 TCP bind hash table entries: 65536 (order: 9, 2097152 bytes, linear)
+   5.875 @0.482049 Write protecting the kernel read-only data: 20480k
+   5.341 @0.176420 setup_percpu: NR_CPUS:64 nr_cpumask_bits:4 nr_cpu_ids:4 nr_node_ids:1
+   5.274 @0.860899 systemd[1]: Started boat-agent.service - boat guest agent (JSON lines on vsock port 1024).
+   5.214 @0.326580 node 0 deferred pages initialised in 108ms
+   5.015 @0.182579 random: crng init done
+   5.004 @0.423259 calling  virtio_vsock_init+0x0/0x70 @ 1
+   4.932 @0.474302 initcall clk_disable_unused+0x0/0x100 returned 0 after 2 usecs
+   4.916 @0.869306 systemd[1]: systemd-repart.service - Repartition Root Disk was skipped because no trigger condition checks were met.
+   4.496 @0.487924 Freeing unused kernel image (text/rodata gap) memory: 2044K
+   4.099 @0.874222 systemd[1]: Starting systemd-sysctl.service - Apply Kernel Variables...
+   4.075 @0.399176 virtio_blk virtio1: [vda] 106954752 512-byte logical blocks (54.8 GB/51.0 GiB)
+   4.041 @0.606074 systemd[1]: Hostname set to <boat>.
+   3.963 @0.905829 systemd[1]: Finished systemd-remount-fs.service - Remount Root and Kernel File Systems.
+   3.937 @0.372526 calling  slab_sysfs_init+0x0/0xef @ 1
+   3.731 @0.916454 systemd[1]: systemd-pstore.service - Platform Persistent Storage Archival was skipped because of an unmet condition check (ConditionDirectoryNotEmpty=/sys/fs/pstore).
+   3.118 @0.350857 NET: Registered PF_INET protocol family

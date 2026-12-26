@@ -1,0 +1,11 @@
+ 254       0 vda 6937 0 364632 3947 1132 0 9208 670 0 936 4618 0 0 0 0 0 0
+     26 __wait_on_buffer ext4_read_bh ext4_get_bitmap.isra.0 ext4_setup_new_descs ext4_flex_group_add ext4_resize_fs __ext4_ioctl ext4_ioctl 
+     19 
+      2 jbd2_log_wait_commit jbd2_journal_flush __ext4_ioctl ext4_ioctl __x64_sys_ioctl x64_sys_call do_syscall_64 entry_SYSCALL_64_after_hwframe 
+      1 zap_pmd_range.isra.0 unmap_page_range unmap_single_vma unmap_vmas exit_mmap __mmput mmput do_exit 
+      1 submit_bio_wait blkdev_issue_zeroout setup_new_flex_group_blocks ext4_flex_group_add ext4_resize_fs __ext4_ioctl ext4_ioctl __x64_sys_ioctl 
+      1 srso_alias_return_thunk 
+      1 blk_finish_plug __flush_batch jbd2_log_do_checkpoint jbd2_journal_flush __ext4_ioctl ext4_ioctl __x64_sys_ioctl x64_sys_call 
+ 254       0 vda 8009 0 373306 4126 1606 0 13000 1431 0 1096 5558 0 0 0 0 0 0
+[    4.065088] EXT4-fs (vda): resizing filesystem from 13369344 to 29097984 blocks
+[    4.246602] EXT4-fs (vda): resized filesystem to 29097984

@@ -1,11 +1,18 @@
 [Unit]
 Description=boat guest agent (JSON lines on vsock port 1024)
-After=local-fs.target systemd-udevd.service boat-managed-env.service
+# Every create waits for the agent, so it starts first and not after basic.target. boatd's
+# "rw" has the kernel mount the root writable: no need to wait for systemd-remount-fs.service.
+# It listens once boat-managed-env.service has made /run/boat (no After=: the two start side
+# by side), and holds back tenant work until boat-booted.service has run: EARLY_OPS in
+# boat-agent.py.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
 Requires=boat-managed-env.service
-Wants=systemd-udevd.service
 
 [Service]
-ExecStart=/usr/bin/python3 -I /usr/local/lib/boat/boat-agent.py
+# The compiled agent (Dockerfile). -S: the stdlib only, no site-packages.
+ExecStart=/usr/bin/python3 -I -S /usr/local/lib/boat/boat-agent.pyc
 Restart=always
 RestartSec=1
 # Killing the agent must not kill exec'd jobs or the desktop.

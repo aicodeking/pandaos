@@ -26,12 +26,12 @@ log() { printf '\033[1m==> %s\033[0m\n' "$*" >&2; }
 
 build_kernel() {
   local key cache
-  key=$( (echo "$KERNEL_VERSION $KERNEL_SHA256 $FC_COMMIT $FC_CONFIG_SHA256"; cat "$HERE/kernel/docker.config" "$HERE/kernel/fix-mballoc.sh") | sha256sum | cut -c1-16)
+  key=$( (echo "$KERNEL_VERSION $KERNEL_SHA256 $FC_COMMIT $FC_CONFIG_SHA256"; cat "$HERE"/kernel/*) | sha256sum | cut -c1-16)
   cache="$OUT/kernel-cache/vmlinux-$KERNEL_VERSION-$key"
   if [[ -f $cache ]]; then
     log "kernel: cached $cache"
   else
-    log "kernel: building linux $KERNEL_VERSION (Firecracker 6.1 config + kernel/docker.config)"
+    log "kernel: building linux $KERNEL_VERSION (Firecracker 6.1 config + kernel/docker.config + kernel/trim.config)"
     mkdir -p "$OUT/kernel-cache"
     docker run --rm -i -e KV="$KERNEL_VERSION" -e KSHA="$KERNEL_SHA256" \
       -e FC="$FC_COMMIT" -e FCSHA="$FC_CONFIG_SHA256" -e JOBS="$JOBS" \
@@ -40,24 +40,16 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq && apt-get install -y -qq --no-install-recommends \
   build-essential flex bison bc libelf-dev libssl-dev curl ca-certificates xz-utils python3 >/dev/null
 cd /tmp
-curl -fsSLo linux.tar.xz "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KV.tar.xz"
+curl --retry 5 -fsSLo linux.tar.xz "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KV.tar.xz"
 echo "$KSHA  linux.tar.xz" | sha256sum -c -
-curl -fsSLo fc.config "https://raw.githubusercontent.com/firecracker-microvm/firecracker/$FC/resources/guest_configs/microvm-kernel-ci-x86_64-6.1.config"
+curl --retry 5 -fsSLo fc.config "https://raw.githubusercontent.com/firecracker-microvm/firecracker/$FC/resources/guest_configs/microvm-kernel-ci-x86_64-6.1.config"
 echo "$FCSHA  fc.config" | sha256sum -c -
 tar -xJf linux.tar.xz && cd "linux-$KV"
 sh /frag/fix-mballoc.sh
 cp ../fc.config .config
-scripts/kconfig/merge_config.sh -m .config /frag/docker.config >/dev/null
+scripts/kconfig/merge_config.sh -m .config /frag/docker.config /frag/trim.config >/dev/null
 make olddefconfig >/dev/null
-missing=0
-for opt in $(grep -oE '^CONFIG_[A-Z0-9_]+' /frag/docker.config) CONFIG_VIRTIO_NET CONFIG_VIRTIO_BLK \
-    CONFIG_VIRTIO_VSOCKETS CONFIG_OVERLAY_FS CONFIG_FUSE_FS CONFIG_BRIDGE CONFIG_BRIDGE_NETFILTER \
-    CONFIG_VETH CONFIG_NF_NAT CONFIG_IP_NF_NAT CONFIG_NETFILTER_XT_MATCH_ADDRTYPE \
-    CONFIG_NETFILTER_XT_TARGET_MASQUERADE CONFIG_NFT_COMPAT CONFIG_MEMCG CONFIG_CGROUP_PIDS \
-    CONFIG_CGROUP_BPF CONFIG_USER_NS CONFIG_SECCOMP CONFIG_EXT4_FS CONFIG_IP_PNP CONFIG_DEVTMPFS_MOUNT; do
-  grep -q "^$opt=y" .config || { echo "kernel config gap: $opt" >&2; missing=1; }
-done
-[ "$missing" = 0 ]
+python3 /frag/check-config.py .config /frag/docker.config /frag/trim.config
 make -j"$JOBS" vmlinux >/dev/null
 cp .config /out/config-$KV
 cp vmlinux /out/vmlinux.tmp
@@ -123,11 +115,15 @@ build_rootfs() {
     # Tight fit: content + 3% + journal/metadata; grow 5% per retry if mkfs runs
     # out of room. No reserved blocks; first boot grows the fs to the disk.
     # (resize2fs -M overestimates its minimum and never shrank this image.)
+    # resize=: descriptor blocks reserved for growth to 256 GiB (xlarge has 251), not 1024x this size: the
+    # first boot zeroes them in every backup group, one 4 KiB write each. A bigger disk still
+    # grows online (the kernel converts to meta_bg; test-in-vm.sh checks it).
+    # (-G 64 for fewer, larger flex groups was tried: three times the writes, not faster.)
     size=$(( used * 103 / 100 + 160 ))
     for try in 1 2 3 4 5 6 7 8 9 10; do
       rm -f "$IMG"; truncate -s "${size}M" "$IMG"
       if mkfs.ext4 -q -F -m 0 -J size=64 -N $(( files * 6 / 5 + 16384 )) -L boatroot \
-           -E root_owner=0:0 -d /r "$IMG" 2>/tmp/mkfs.err; then break; fi
+           -E root_owner=0:0,resize=$((256 << 18)) -d /r "$IMG" 2>/tmp/mkfs.err; then break; fi
       [ "$try" = 10 ] && { cat /tmp/mkfs.err >&2; exit 1; }
       size=$(( size * 105 / 100 ))
     done
@@ -158,7 +154,7 @@ fetch() {
   local url=${BOAT_GUEST_RELEASE_URL:?set BOAT_GUEST_RELEASE_URL to a release download base URL}
   local line sum f fetched=0
   log "fetch: $url"
-  curl -fsSLo "$OUT/SHA256SUMS" "$url/SHA256SUMS"
+  curl --retry 5 -fsSLo "$OUT/SHA256SUMS" "$url/SHA256SUMS"
   while IFS= read -r line || [[ -n $line ]]; do
     [[ -z $line ]] && continue
     read -r sum f <<< "$line"
@@ -173,7 +169,7 @@ fetch() {
         return 1
         ;;
     esac
-    curl -fsSLo "$OUT/$f" -- "$url/$f"
+    curl --retry 5 -fsSLo "$OUT/$f" -- "$url/$f"
     fetched=$((fetched + 1))
   done < "$OUT/SHA256SUMS"
   if (( fetched == 0 )); then

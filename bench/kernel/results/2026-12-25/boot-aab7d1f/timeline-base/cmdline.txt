@@ -1,0 +1,5 @@
+console=ttyS0 quiet reboot=k panic=1 pci=off root=/dev/vda rw initcall_debug log_buf_len=4M ip=10.200.0.36::10.200.0.1:255.255.0.0:tl-base:eth0:off pci=off virtio_mmio.device=4K@0xc0001000:5 root=/dev/vda rw virtio_mmio.device=4K@0xc0002000:6 virtio_mmio.device=4K@0xc0003000:7 virtio_mmio.device=4K@0xc0004000:8
+Linux tl-base 6.1.191 #1 SMP PREEMPT_DYNAMIC Fri Dec 25 10:29:54 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+               total        used        free      shared  buff/cache   available
+Mem:            7947         342        7639           0         184        7604
+Swap:              0           0           0

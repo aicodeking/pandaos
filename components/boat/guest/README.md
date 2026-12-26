@@ -7,6 +7,8 @@ The VM side of boat: a Firecracker `vmlinux`, an Ubuntu 24.04 ext4 root disk
 build.sh          kernel + rootfs build (docker only; privileged steps run in containers)
 Dockerfile        rootfs contents; targets `slim` and `full`
 kernel/docker.config   options merged on top of Firecracker's 6.1 guest config
+kernel/trim.config     options that only make the boot faster, merged last
+kernel/check-config.py fails the build if the final .config lacks an option the guest needs
 agent/boat-agent.py    the guest agent (python3 stdlib), + test_boat_agent.py
 rootfs/, rootfs-full/  files copied into the image (units, sshd, sudoers)
 test-in-vm.sh     boots the image in Firecracker and checks the whole contract
@@ -49,9 +51,19 @@ few minutes long. If the full build is too slow for every PR, build on
 
 Linux **6.1.191** (sha256-pinned tarball from kernel.org) built from Firecracker's
 `resources/guest_configs/microvm-kernel-ci-x86_64-6.1.config` at commit
-`7614ab4d` (sha256-pinned), with `kernel/docker.config` merged on top. No modules
-(`CONFIG_MODULES` is off in that config), so everything is `=y`. The build fails if
-any required option is missing from the final `.config` (shipped as `out/vmlinux.config`).
+`7614ab4d` (sha256-pinned), with `kernel/docker.config` and then
+`kernel/trim.config` merged on top. No modules
+(`CONFIG_MODULES` is off in that config), so everything is `=y`. `kernel/check-config.py`
+fails the build if the final `.config` (shipped as `out/vmlinux.config`) lacks a required
+option or a line of either fragment did not take effect. Its list includes the security
+options, so a trim cannot drop one unnoticed.
+
+`trim.config` sets `swiotlb=noforce` in the built-in command line (no Firecracker device
+needs the 64 MiB bounce buffer the kernel otherwise zeroes at boot) and dentry and inode hash
+tables of 3 MiB (an 8 GiB guest gets 12 by default, also zeroed at boot), creates no loop
+devices up front (`losetup -f` still makes them), has no virtual terminals (`/dev/tty1`; there
+is no display, the console is `ttyS0`), no memory hotplug and no in-kernel Diffie-Hellman,
+and leaves out bpfilter, whose helper needs a module loader.
 
 Already in the Firecracker config: virtio-net/blk/vsock, overlayfs, fuse, cgroup v2
 controllers (memory, pids, cpuset, bpf, devices, io, cfs bandwidth), all namespaces,
@@ -84,8 +96,23 @@ Ubuntu 24.04 (digest-pinned base). systemd is init; cloud-init is not installed.
 Interface naming is off (`99-default.link -> /dev/null`) so the NIC is `eth0`.
 `/etc/resolv.conf -> /proc/net/pnp` until `set_identity` writes a real one.
 No ssh host keys or machine-id are baked in; they are made at first boot.
-`boat-growfs.service` runs `resize2fs /dev/vda` every boot (idempotent; forks may
-get bigger disks).
+`boat-growfs.service` grows the root filesystem to the disk every boot (idempotent; forks may
+get bigger disks). `growfs` reads the new groups' bitmaps ahead, then runs `resize2fs`.
+
+Boot order: `boat-managed-env.service` makes `/run/boat`, then `boat-agent.service`
+starts, before `basic.target`. The agent answers `health`, `reseed`, `set_identity`,
+`set_clock`, `set_env`, `get_env`, `sync` and `shutdown` at once. Every other op waits (up
+to 60 s, then it is refused) for `/run/boat/booted`, which
+`boat-booted.service` makes after `basic.target` and
+the disk resize, so tenant work never sees a half-booted guest or a disk smaller
+than it was given. sshd starts after that unit too. The unit runs the compiled
+`boat-agent.pyc`: after changing `boat-agent.py` in an existing guest, compile it again
+(the `py_compile` line in the Dockerfile) and restart the unit.
+
+Left out of the boot: module loading (the kernel has no modules), generators for things a
+guest never has (LUKS, verity, GPT discovery, hibernation, `systemd.*` debug arguments), and the automount in front of
+`/proc/sys/fs/binfmt_misc`, which is mounted directly: in about one boot in five
+`systemd-binfmt.service` waited 0.75 s for it.
 
 Packing: the exported tree goes into an ext4 sized to content + 3% + 160 MiB
 (64 MiB journal, no reserved blocks, inodes = files x 1.2 + 16k), growing 5% per
@@ -433,7 +460,7 @@ within a boot preserves a freshly pushed environment. Persistent `identity.json`
 VM identity restoration and reseed/adoption operations retain their existing behavior.
 
 The root-owned helper `/usr/local/lib/boat/prepare-managed-env` runs as
-`/usr/bin/python3 -I /usr/local/lib/boat/prepare-managed-env`. It discards the old
+`/usr/bin/python3 -I -S /usr/local/lib/boat/prepare-managed-env`. It discards the old
 `/etc/boat/env` regular file and `env.boat-tmp` without reading or executing them,
 installs the compatibility link, verifies `/run` is tmpfs, and prepares root-owned
 0755 `/run/boat`. `boat-managed-env.service` is required before `sysinit.target`
@@ -441,10 +468,11 @@ and by `boat-agent.service`, so preparation failure blocks normal service startu
 The Docker build calls the same helper with `--image-setup` to discard a legacy
 managed file and install the link without requiring a mounted runtime tmpfs.
 
-For an existing supported guest, install the updated agent, helper and both units
-as root during an access-suspended maintenance window, enable
-`boat-managed-env.service`, reload systemd and run the helper before restarting the
-agent or allowing any environment consumer. Verify the symlink, tmpfs and empty
+For an existing supported guest, install the updated agent (`.py`, `.pyc` and
+`boat_ops.py`), helper and all four `boat-*` boot units as root during an
+access-suspended maintenance window, enable `boat-managed-env.service` and
+`boat-booted.service`, reload systemd and run the helper before starting
+`boat-booted.service`, restarting the agent or allowing any environment consumer. Verify the symlink, tmpfs and empty
 runtime environment before pushing fresh values. Enabling the unit alone does not
 retroactively order already-running services. This is a guest installation
 interface; no automatic host migration is supplied here.
@@ -457,7 +485,7 @@ file from future persistent writes; it does not sanitize historical storage.
 
 ## Tests
 
-- `cd agent && python3 -B -m unittest -v test_boat_agent`: 78 tests including socketpair protocol checks
+- `cd agent && python3 -B -m unittest -v test_boat_agent`: 95 tests including socketpair protocol checks
   (exec streaming/exit/stdin/env/cwd/tty/3 MB output/timeout + group kill,
   set_env, chunked put/get, validation, reseed gating set_identity, sync, the
   desktop token check and proxy, and `desktop-check.sh` end to end through the

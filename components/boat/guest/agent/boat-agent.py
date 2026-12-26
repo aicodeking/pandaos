@@ -7,13 +7,10 @@ See ../README.md for the op reference.
 """
 import base64
 import fcntl
-import hmac
-import ipaddress
 import json
 import os
 import pwd
 import re
-import secrets
 import select
 import shlex
 import signal
@@ -21,11 +18,11 @@ import socket
 import struct
 import subprocess
 import sys
-import tempfile
 import threading
 import time
-import uuid
-from urllib.parse import urlsplit
+
+# hmac, ipaddress, secrets, tempfile, urllib and uuid are imported where they are used:
+# a create waits for this file to load from a cold disk, and hashlib alone maps OpenSSL.
 
 # -I leaves the script's directory off sys.path; it is root-owned (/usr/local/lib/boat).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -43,6 +40,10 @@ BOAT_DIR = os.environ.get("BOAT_DIR", "/etc/boat")
 # /etc/boat/env is a compatibility symlink. Replace the canonical tmpfs file so
 # an atomic write cannot replace that link with a persistent credential file.
 ENV_FILE = "/run/boat/env"
+# boat-booted.service makes it once basic.target is reached and the root disk is grown.
+RUNTIME_DIR = "/run/boat"
+BOOTED_FILE = RUNTIME_DIR + "/booted"
+BOOTED_TIMEOUT_S = 60
 IDENTITY_FILE = os.path.join(BOAT_DIR, "identity.json")
 EXEC_USER = os.environ.get("BOAT_EXEC_USER", "dev")
 IFACE = os.environ.get("BOAT_IFACE", "eth0")
@@ -532,6 +533,7 @@ def pump(proc, fds, send, deadline):
 # ---------------------------------------------------------------- identity / env
 
 def validate_identity(req):
+    import ipaddress
     host = req.get("hostname")
     if not isinstance(host, str) or not HOSTNAME.match(host):
         raise OpError("bad hostname", code="invalid_argument")
@@ -617,6 +619,7 @@ def write_atomic(path, text, mode):
 
 def regenerate_host_keys(ssh_dir):
     """Replace every host key. No RSA: its keygen costs a random 0.1-1 s on each fork."""
+    import tempfile
     # Stage every pair before publishing anything, preserving old keys on keygen failure.
     with tempfile.TemporaryDirectory(prefix=".boat-host-keys-", dir=ssh_dir) as staging:
         names = []
@@ -657,9 +660,15 @@ def has_managed_ssh_policy():
 
 
 def regenerate_secrets(defer_ssh_restart=False):
+    import uuid
     write_atomic("/etc/machine-id", uuid.uuid4().hex + "\n", 0o444)
     regenerate_host_keys("/etc/ssh")
     if defer_ssh_restart is True:
+        return
+    # sshd starts after boat-booted.service has made this file (ssh.service.d/boat.conf). Not
+    # there yet: sshd has read no key and will read the new ones, and systemctl would wait for
+    # a busy PID 1. Look only now, with the keys on disk: a boot that ends in between restarts.
+    if not _booted.is_set() and not os.path.exists(BOOTED_FILE):
         return
     # Never queue an async `--no-block` restart: boatd runs boat-ssh-authorize
     # install immediately after set_identity replies, and an overlapping async
@@ -668,8 +677,11 @@ def regenerate_secrets(defer_ssh_restart=False):
     # online SSH authority does not manage sshd.
     if run(["systemctl", "is-active", "--quiet", "ssh.service"], check=False).returncode == 0:
         run(["systemctl", "restart", "ssh.service"], check=False)
-    elif not has_managed_ssh_policy() and run(["systemctl", "is-failed", "--quiet", "ssh.service"], check=False).returncode == 0:
-        run(["systemctl", "restart", "ssh.service"], check=False)
+    elif not has_managed_ssh_policy():
+        failed = run(["systemctl", "is-failed", "--quiet", "ssh.service"], check=False).returncode == 0
+        # try-restart does nothing to a stopped unit, but restarts one that is still
+        # starting: at boot, sshd may have read the old keys already.
+        run(["systemctl", "restart" if failed else "try-restart", "ssh.service"], check=False)
 
 
 def rnd_ioctl(data):
@@ -763,6 +775,7 @@ def op_get_env(req, send):
 
 
 def op_set_env(req, send):
+    import tempfile
     env = req.get("vars")
     if not isinstance(env, dict):
         raise OpError("vars must be an object", code="invalid_argument")
@@ -809,6 +822,7 @@ def origin_ok(head):
 
     The gateway preserves Host. No Origin means not a cross-site browser request.
     """
+    from urllib.parse import urlsplit
     origins = header_values(head, "origin")
     if not origins:
         return True
@@ -827,6 +841,7 @@ def check_token(head, token):
 
     The query token only ever buys the cookie redirect; a websocket needs the cookie.
     """
+    import hmac
     if not token:
         return False, None
     try:
@@ -946,6 +961,7 @@ def desktop_diagnostics():
 
 
 def op_desktop(req, send):
+    import secrets
     action = req.get("action")
     if action == "start":
         if not os.path.exists("/etc/systemd/system/" + DESKTOP_UNIT):
@@ -975,6 +991,26 @@ def op_desktop(req, send):
 
 
 # ---------------------------------------------------------------- server
+
+# The agent answers long before the guest is up. These ops need only the root disk, /run
+# and the network device; every other op waits for BOOTED_FILE. Before that /tmp is still to
+# be emptied by systemd-tmpfiles, docker.sock does not exist and the disk has its image size.
+EARLY_OPS = frozenset(("health", "reseed", "set_identity", "set_clock", "set_env", "get_env", "sync", "shutdown"))
+_booted = threading.Event()
+_booted.set()  # main() clears it in a guest
+
+
+def wait_booted(path=None, timeout=None):
+    """Return once the guest is up; refuse the op if that takes longer than the timeout."""
+    path, deadline = path or BOOTED_FILE, time.monotonic() + (BOOTED_TIMEOUT_S if timeout is None else timeout)
+    while not _booted.is_set():
+        if os.path.exists(path):
+            _booted.set()
+        elif time.monotonic() > deadline:
+            raise OpError("the guest is still booting (boat-booted.service has not run)")
+        else:
+            time.sleep(0.002)
+
 
 def op_health(req, send):
     send({"ok": True, "trusted_root_exec": True, "uptime": round(time.monotonic() - STARTED, 1),
@@ -1038,6 +1074,8 @@ def handle_conn(conn):
                 fn = OPS.get(req.get("op"))
                 if fn is None:
                     raise OpError("unknown op: %r" % req.get("op"), code="invalid_argument")
+                if req["op"] not in EARLY_OPS:
+                    wait_booted()
                 fn(req, send)
             except (OpError, ValueError, TypeError) as e:
                 err_obj = {"error": str(e)}
@@ -1077,6 +1115,11 @@ def listen(tcp=None):
 def main(argv):
     tcp = argv[argv.index("--tcp") + 1] if "--tcp" in argv else None
     if not tcp:
+        _booted.clear()
+        # boat-managed-env.service makes it, last, once /run is known to be the boot's tmpfs. Both
+        # units load python at the same time instead of in turn. If it fails, nothing is served.
+        while not os.path.isdir(RUNTIME_DIR):
+            time.sleep(0.002)
         restore_identity()
     srv = listen(tcp)
     log("listening on %s" % (tcp or "vsock:%d" % VSOCK_PORT))

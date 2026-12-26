@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -303,6 +305,67 @@ func TestR36AIProxyDrainsAfterClientAbort(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	close(release)
 	waitUntil36(t, "the drained usage", func() bool { _, in, out := aiMeterTotals(e); return in == 21 && out == 34 })
+}
+
+// lateEOFBody holds back the read after the last byte (the transport's check that the
+// body is not longer than announced) until gate closes, and says when it was answered.
+type lateEOFBody struct {
+	io.ReadCloser
+	left           int
+	gate, answered chan struct{}
+}
+
+func (b *lateEOFBody) Read(p []byte) (int, error) {
+	if b.left == 0 {
+		<-b.gate
+		defer close(b.answered)
+	}
+	n, err := b.ReadCloser.Read(p)
+	b.left -= n
+	return n, err
+}
+
+// A provider can answer before the transport has read the request body's EOF, and the
+// proxy drops the buffer on the answer. That read must still be an EOF: an error makes the
+// transport close the connection, which cuts the stream and loses its usage chunk.
+func TestR36AIHeldBodyDroppedBeforeEOFKeepsStream(t *testing.T) {
+	release := make(chan struct{})
+	ups := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.CopyN(io.Discard, r.Body, r.ContentLength)
+		io.WriteString(w, "first ")
+		w.(http.Flusher).Flush()
+		<-release
+		io.WriteString(w, "usage")
+	}))
+	defer ups.Close()
+	const sent = `{"stream":true}`
+	held := newAIHeldBody([]byte(sent), newInflight(0).reserve("k", 0, 0))
+	body := &lateEOFBody{ReadCloser: held.reader(), left: len(sent), gate: make(chan struct{}), answered: make(chan struct{})}
+	req, _ := http.NewRequest("POST", ups.URL, body)
+	req.ContentLength = int64(len(sent))
+	resp, err := newAIClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	held.drop()
+	close(body.gate)
+	<-body.answered
+	time.AfterFunc(50*time.Millisecond, func() { close(release) }) // time for a transport that would hang up
+	if got, err := io.ReadAll(resp.Body); err != nil || string(got) != "first usage" {
+		t.Fatalf("stream = %q, %v, want it whole", got, err)
+	}
+}
+
+// A buffer dropped halfway is still an error, never a short body that looks complete.
+func TestR36AIHeldBodyDroppedHalfway(t *testing.T) {
+	held := newAIHeldBody([]byte("abcdef"), newInflight(0).reserve("k", 0, 0))
+	rd := held.reader()
+	io.ReadFull(rd, make([]byte, 3))
+	held.drop()
+	if n, err := rd.Read(make([]byte, 3)); n != 0 || !errors.Is(err, errAIBodyReleased) {
+		t.Fatalf("read after a drop halfway = %d, %v", n, err)
+	}
 }
 
 // The drain is bounded in time and in bytes.

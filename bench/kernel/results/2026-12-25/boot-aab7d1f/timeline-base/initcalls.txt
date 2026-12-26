@@ -1,0 +1,122 @@
+# initcalls, ms, slowest first (total 254.1 ms in 587 calls)
+ 118.586 crypto_algapi_init
+  21.963 ip_auto_config
+  14.663 inet_init
+  10.910 loop_init
+   9.149 jent_mod_init
+   6.611 nf_conntrack_standalone_init
+   6.089 nf_nat_init
+   5.588 load_umh
+   4.673 chr_dev_init
+   4.230 virtio_vsock_init
+   4.000 param_sysfs_init
+   4.000 net_dev_init
+   4.000 hugepage_init
+   4.000 audit_init
+   3.916 slab_sysfs_init
+   2.780 inet6_init
+   2.257 virtio_blk_init
+   2.162 msr_init
+   1.422 virtio_balloon_driver_init
+   1.307 virtio_net_driver_init
+   1.096 virtio_mmio_init
+   1.024 init_xfs_fs
+   0.960 cacheinfo_sysfs_init
+   0.869 init_encrypted
+   0.827 iomap_init
+   0.815 cpuid_init
+   0.779 init_zswap
+   0.764 iscsi_transport_init
+   0.702 dummy_init_module
+   0.657 init_nfs_fs
+   0.595 ged_driver_init
+   0.581 serial8250_init
+   0.566 crc_t10dif_mod_init
+   0.566 amd_uncore_init
+   0.545 ext4_init_fs
+   0.488 blake2s_mod_init
+   0.487 clockevents_init_sysfs
+   0.474 init_sunrpc
+   0.461 load
+   0.429 libcrc32c_mod_init
+   0.420 selinux_nf_ip_init
+   0.344 init_sel_fs
+   0.310 add_rtc_cmos
+   0.265 kswapd_init
+   0.251 aio_setup
+   0.223 ip_vs_init
+   0.216 init_hugetlbfs_fs
+   0.215 ptp_kvm_init
+   0.199 dquot_init
+   0.186 fuse_init
+   0.185 sysctl_ipv4_init
+   0.171 percpu_counter_startup
+   0.163 fscrypt_init
+   0.162 init_autofs_fs
+   0.157 virtio_rng_driver_init
+   0.157 serial_pci_driver_init
+   0.152 blkdev_init
+   0.148 deferred_probe_initcall
+   0.141 userfaultfd_init
+   0.132 init_clocksource_sysfs
+   0.132 cpu_latency_qos_init
+   0.125 vmgenid_driver_init
+   0.125 throtl_init
+   0.125 strp_dev_init
+   0.124 vsock_init
+   0.123 pnpacpi_init
+   0.107 sched_clock_init_late
+   0.107 pm_debugfs_init
+   0.107 perf_event_sysfs_init
+   0.103 init_mqueue_fs
+   0.099 tun_init
+   0.094 selnl_init
+   0.091 snapshot_device_init
+   0.088 journal_init
+   0.082 extfrag_debug_init
+   0.075 topology_sysfs_init
+   0.071 pty_init
+   0.067 pcie_portdrv_init
+   0.067 ipc_sysctl_init
+   0.064 init_nfs_v4
+# largest gaps between two kernel messages, ms, after which message
+ 389.347 @1.360481 EXT4-fs (vda): resizing filesystem from 783616 to 13369344 blocks
+ 207.057 @0.920591 systemd[1]: Initializing machine ID from D-Bus machine ID.
+ 182.542 @0.214185 software IO TLB: area num 4.
+ 126.762 @0.050207 On node 0, zone DMA: 97 pages in unavailable ranges
+ 118.590 @0.641514 calling  crypto_algapi_init+0x0/0x7e @ 1
+ 113.840 @0.800618     TERM=linux
+ 104.267 @0.415162 smpboot: Total of 4 processors activated (19563.37 BogoMIPS)
+  47.171 @0.001100 Using GB pages for direct mapping
+  33.403 @1.294906 systemd[1]: Started systemd-journald.service - Journal Service.
+  32.172 @1.328309 systemd-journald[307]: Received client request to flush runtime journal.
+  30.270 @1.264368 systemd[1]: systemd-sysusers.service - Create System Users was skipped because no trigger condition checks were met.
+  21.898 @0.760498 calling  ip_auto_config+0x0/0x4a3 @ 1
+  21.674 @1.127648 systemd[1]: Queued start job for default target multi-user.target.
+  20.370 @0.183505 random: crng init done
+  19.233 @1.244888 systemd[1]: systemd-pstore.service - Platform Persistent Storage Archival was skipped because of an unmet condition check (ConditionDirectoryNotEmpty=/sys/fs/pstore).
+  10.912 @0.594839 calling  loop_init+0x0/0xe5 @ 1
+  10.119 @0.203875 Dentry cache hash table entries: 1048576 (order: 11, 8388608 bytes, linear)
+   9.153 @0.577959 calling  jent_mod_init+0x0/0xd2 @ 1
+   9.017 @1.194328 systemd[1]: Starting systemd-udev-trigger.service - Coldplug All udev Devices...
+   8.321 @0.406841 .... node  #0, CPUs:      #1 #2 #3
+   6.880 @1.203948 systemd[1]: Mounted sys-kernel-debug.mount - Kernel Debug File System.
+   6.615 @0.611790 calling  nf_conntrack_standalone_init+0x0/0x8a @ 1
+   6.098 @0.554256 TCP bind hash table entries: 65536 (order: 9, 2097152 bytes, linear)
+   6.092 @0.618418 calling  nf_nat_init+0x0/0x9b @ 1
+   5.946 @0.790250 Write protecting the kernel read-only data: 20480k
+   5.924 @1.220981 systemd-journald[307]: Collecting audit messages is disabled.
+   5.865 @0.519429 node 0 deferred pages initialised in 104ms
+   5.763 @1.180856 systemd[1]: systemd-fsck-root.service - File System Check on Root Device was skipped because of an unmet condition check (ConditionPathIsReadWrite=!/).
+   5.516 @0.177195 setup_percpu: NR_CPUS:64 nr_cpumask_bits:4 nr_cpu_ids:4 nr_node_ids:1
+   5.088 @1.237566 systemd[1]: systemd-hwdb-update.service - Rebuild Hardware Database was skipped because of an unmet condition check (ConditionNeedsUpdate=/etc).
+   4.980 @0.628026 calling  load_umh+0x0/0x7e @ 1
+   4.961 @0.782551 initcall clk_disable_unused+0x0/0x100 returned 0 after 13 usecs
+   4.784 @1.161115 systemd[1]: sys-kernel-tracing.mount - Kernel Trace File System was skipped because of an unmet condition check (ConditionPathExists=/sys/kernel/tracing).
+   4.675 @0.543057 calling  chr_dev_init+0x0/0xaa @ 1
+   4.647 @1.174151 systemd[1]: Starting modprobe@efi_pstore.service - Load Kernel Module efi_pstore...
+   4.543 @1.227433 systemd[1]: systemd-repart.service - Repartition Root Disk was skipped because no trigger condition checks were met.
+   4.409 @0.796196 Freeing unused kernel image (text/rodata gap) memory: 2044K
+   4.225 @1.215660 systemd[1]: sys-kernel-config.mount - Kernel Configuration File System was skipped because of an unmet condition check (ConditionPathExists=/sys/kernel/config).
+   4.186 @0.634002 calling  virtio_vsock_init+0x0/0x70 @ 1
+   3.920 @0.569316 calling  slab_sysfs_init+0x0/0xef @ 1

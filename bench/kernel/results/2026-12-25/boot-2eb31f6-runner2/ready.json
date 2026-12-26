@@ -1,0 +1,86 @@
+[
+ {
+  "case": "create",
+  "ok": true,
+  "exec_s": 0.062,
+  "detail": "disk 54760833024 fs 54760833024"
+ },
+ {
+  "case": "memory restore",
+  "ok": true,
+  "exec_s": 0.138,
+  "detail": "disk 54760833024 fs 54760833024"
+ },
+ {
+  "case": "fork",
+  "ok": true,
+  "exec_s": 0.113,
+  "detail": "disk 54760833024 fs 54760833024"
+ },
+ {
+  "case": "fresh boot",
+  "ok": true,
+  "exec_s": 0.048,
+  "detail": "disk 54760833024 fs 54760833024"
+ },
+ {
+  "case": "create",
+  "ok": true,
+  "exec_s": 0.065,
+  "detail": "disk 54760833024 fs 54760833024"
+ },
+ {
+  "case": "memory restore",
+  "ok": true,
+  "exec_s": 0.133,
+  "detail": "disk 54760833024 fs 54760833024"
+ },
+ {
+  "case": "fork",
+  "ok": true,
+  "exec_s": 0.108,
+  "detail": "disk 54760833024 fs 54760833024"
+ },
+ {
+  "case": "fresh boot",
+  "ok": true,
+  "exec_s": 0.138,
+  "detail": "disk 54760833024 fs 54760833024"
+ },
+ {
+  "case": "create",
+  "ok": true,
+  "exec_s": 0.039,
+  "detail": "disk 54760833024 fs 54760833024"
+ },
+ {
+  "case": "memory restore",
+  "ok": true,
+  "exec_s": 0.122,
+  "detail": "disk 54760833024 fs 54760833024"
+ },
+ {
+  "case": "fork",
+  "ok": true,
+  "exec_s": 0.126,
+  "detail": "disk 54760833024 fs 54760833024"
+ },
+ {
+  "case": "fresh boot",
+  "ok": true,
+  "exec_s": 0.064,
+  "detail": "disk 54760833024 fs 54760833024"
+ },
+ {
+  "case": "fork of a guest still booting",
+  "ok": true,
+  "exec_s": 9.904,
+  "detail": "disk 54760833024 fs 54760833024"
+ },
+ {
+  "case": "that exec was held",
+  "ok": true,
+  "exec_s": 12.789,
+  "detail": "flag after 12 s"
+ }
+]

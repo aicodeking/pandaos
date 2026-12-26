@@ -1,0 +1,359 @@
+{
+ "var": "scx:scx_bpfland",
+ "kernel": "7.0.0-1021-aws",
+ "cpus": 4,
+ "window_s": 10,
+ "build_vms": 3,
+ "latency_vms": 2,
+ "rows": [
+  {
+   "round": 0,
+   "side": "A",
+   "n_exec": 777,
+   "p50_ms": 13.84,
+   "p95_ms": 30.592,
+   "p99_ms": 45.177,
+   "units_per_s": 8.746,
+   "host_rss_mib": 1946.035
+  },
+  {
+   "round": 0,
+   "side": "B",
+   "n_exec": 1276,
+   "p50_ms": 5.027,
+   "p95_ms": 6.119,
+   "p99_ms": 6.705,
+   "units_per_s": 8.792,
+   "host_rss_mib": 1950.977
+  },
+  {
+   "round": 1,
+   "side": "B",
+   "n_exec": 1273,
+   "p50_ms": 5.047,
+   "p95_ms": 6.149,
+   "p99_ms": 6.981,
+   "units_per_s": 8.691,
+   "host_rss_mib": 1951.469
+  },
+  {
+   "round": 1,
+   "side": "A",
+   "n_exec": 823,
+   "p50_ms": 12.272,
+   "p95_ms": 25.174,
+   "p99_ms": 35.004,
+   "units_per_s": 9.25,
+   "host_rss_mib": 1953.367
+  },
+  {
+   "round": 2,
+   "side": "A",
+   "n_exec": 804,
+   "p50_ms": 14.022,
+   "p95_ms": 23.705,
+   "p99_ms": 27.407,
+   "units_per_s": 8.995,
+   "host_rss_mib": 1954.379
+  },
+  {
+   "round": 2,
+   "side": "B",
+   "n_exec": 1247,
+   "p50_ms": 5.168,
+   "p95_ms": 6.882,
+   "p99_ms": 7.524,
+   "units_per_s": 8.801,
+   "host_rss_mib": 1956.969
+  },
+  {
+   "round": 3,
+   "side": "B",
+   "n_exec": 1190,
+   "p50_ms": 6.107,
+   "p95_ms": 7.457,
+   "p99_ms": 8.354,
+   "units_per_s": 8.723,
+   "host_rss_mib": 1960.172
+  },
+  {
+   "round": 3,
+   "side": "A",
+   "n_exec": 787,
+   "p50_ms": 14.875,
+   "p95_ms": 24.914,
+   "p99_ms": 31.044,
+   "units_per_s": 9.176,
+   "host_rss_mib": 1960.566
+  },
+  {
+   "round": 4,
+   "side": "A",
+   "n_exec": 825,
+   "p50_ms": 12.913,
+   "p95_ms": 23.878,
+   "p99_ms": 28.536,
+   "units_per_s": 9.085,
+   "host_rss_mib": 1963.773
+  },
+  {
+   "round": 4,
+   "side": "B",
+   "n_exec": 1196,
+   "p50_ms": 6.037,
+   "p95_ms": 7.456,
+   "p99_ms": 8.553,
+   "units_per_s": 8.66,
+   "host_rss_mib": 1966.941
+  },
+  {
+   "round": 5,
+   "side": "B",
+   "n_exec": 1200,
+   "p50_ms": 5.978,
+   "p95_ms": 7.2,
+   "p99_ms": 8.154,
+   "units_per_s": 8.772,
+   "host_rss_mib": 1969.211
+  },
+  {
+   "round": 5,
+   "side": "A",
+   "n_exec": 789,
+   "p50_ms": 14.883,
+   "p95_ms": 24.367,
+   "p99_ms": 32.224,
+   "units_per_s": 9.043,
+   "host_rss_mib": 1971.188
+  },
+  {
+   "round": 6,
+   "side": "A",
+   "n_exec": 769,
+   "p50_ms": 15.839,
+   "p95_ms": 25.589,
+   "p99_ms": 31.19,
+   "units_per_s": 9.293,
+   "host_rss_mib": 1973.047
+  },
+  {
+   "round": 6,
+   "side": "B",
+   "n_exec": 1192,
+   "p50_ms": 6.053,
+   "p95_ms": 7.245,
+   "p99_ms": 8.19,
+   "units_per_s": 8.706,
+   "host_rss_mib": 1974.441
+  },
+  {
+   "round": 7,
+   "side": "B",
+   "n_exec": 1172,
+   "p50_ms": 6.154,
+   "p95_ms": 8.058,
+   "p99_ms": 9.125,
+   "units_per_s": 8.51,
+   "host_rss_mib": 1974.797
+  },
+  {
+   "round": 7,
+   "side": "A",
+   "n_exec": 767,
+   "p50_ms": 14.928,
+   "p95_ms": 25.92,
+   "p99_ms": 32.551,
+   "units_per_s": 9.195,
+   "host_rss_mib": 1975.016
+  },
+  {
+   "round": 8,
+   "side": "A",
+   "n_exec": 753,
+   "p50_ms": 15.666,
+   "p95_ms": 27.035,
+   "p99_ms": 33.913,
+   "units_per_s": 9.156,
+   "host_rss_mib": 1977.16
+  },
+  {
+   "round": 8,
+   "side": "B",
+   "n_exec": 1142,
+   "p50_ms": 6.858,
+   "p95_ms": 8.655,
+   "p99_ms": 9.414,
+   "units_per_s": 8.48,
+   "host_rss_mib": 1981.012
+  },
+  {
+   "round": 9,
+   "side": "B",
+   "n_exec": 1120,
+   "p50_ms": 7.14,
+   "p95_ms": 8.905,
+   "p99_ms": 9.628,
+   "units_per_s": 8.502,
+   "host_rss_mib": 1982.277
+  },
+  {
+   "round": 9,
+   "side": "A",
+   "n_exec": 724,
+   "p50_ms": 16.9,
+   "p95_ms": 27.417,
+   "p99_ms": 36.886,
+   "units_per_s": 8.946,
+   "host_rss_mib": 1984.934
+  },
+  {
+   "round": 10,
+   "side": "A",
+   "n_exec": 649,
+   "p50_ms": 20.537,
+   "p95_ms": 30.131,
+   "p99_ms": 34.925,
+   "units_per_s": 8.881,
+   "host_rss_mib": 1985.051
+  },
+  {
+   "round": 10,
+   "side": "B",
+   "n_exec": 1018,
+   "p50_ms": 8.946,
+   "p95_ms": 10.873,
+   "p99_ms": 11.503,
+   "units_per_s": 8.195,
+   "host_rss_mib": 1986.793
+  },
+  {
+   "round": 11,
+   "side": "B",
+   "n_exec": 1034,
+   "p50_ms": 8.648,
+   "p95_ms": 10.168,
+   "p99_ms": 11.077,
+   "units_per_s": 8.39,
+   "host_rss_mib": 1988.598
+  },
+  {
+   "round": 11,
+   "side": "A",
+   "n_exec": 650,
+   "p50_ms": 20.283,
+   "p95_ms": 29.996,
+   "p99_ms": 35.791,
+   "units_per_s": 9.068,
+   "host_rss_mib": 1990.25
+  }
+ ],
+ "result": {
+  "p50_ms": {
+   "n": 12,
+   "A": 14.905,
+   "A_range": [
+    12.272,
+    20.537
+   ],
+   "B": 6.08,
+   "B_range": [
+    5.027,
+    8.946
+   ],
+   "ratio": 0.4118,
+   "ci95": [
+    0.3919,
+    0.431
+   ]
+  },
+  "p95_ms": {
+   "n": 12,
+   "A": 25.755,
+   "A_range": [
+    23.705,
+    30.592
+   ],
+   "B": 7.457,
+   "B_range": [
+    6.119,
+    10.873
+   ],
+   "ratio": 0.3051,
+   "ci95": [
+    0.2867,
+    0.3225
+   ]
+  },
+  "p99_ms": {
+   "n": 12,
+   "A": 33.232,
+   "A_range": [
+    27.407,
+    45.177
+   ],
+   "B": 8.454,
+   "B_range": [
+    6.705,
+    11.503
+   ],
+   "ratio": 0.2718,
+   "ci95": [
+    0.257,
+    0.29
+   ]
+  },
+  "host_rss_mib": {
+   "n": 12,
+   "A": 1972.118,
+   "A_range": [
+    1946.035,
+    1990.25
+   ],
+   "B": 1971.826,
+   "B_range": [
+    1950.977,
+    1988.598
+   ],
+   "ratio": 1.0003,
+   "ci95": [
+    0.9991,
+    1.0015
+   ]
+  },
+  "units_per_s": {
+   "n": 12,
+   "A": 9.076,
+   "A_range": [
+    8.746,
+    9.293
+   ],
+   "B": 8.675,
+   "B_range": [
+    8.195,
+    8.801
+   ],
+   "ratio": 0.945,
+   "ci95": [
+    0.9258,
+    0.9616
+   ]
+  }
+ },
+ "checks": {
+  "cgroup_default": {
+   "cpu_max_0.5_got_cores": 0.513,
+   "weight_300_100_got_ratio": 2.98,
+   "cpu_max_ok": true,
+   "cpu_weight_ok": true
+  },
+  "cgroup_scx_bpfland": {
+   "cpu_max_0.5_got_cores": 0.461,
+   "weight_300_100_got_ratio": 1.01,
+   "cpu_max_ok": true,
+   "cpu_weight_ok": false
+  },
+  "state_after_sigkill": "disabled",
+  "state_after_sysrq_s": "disabled",
+  "vms_answer_after_fallback": true
+ }
+}

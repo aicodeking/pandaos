@@ -103,20 +103,27 @@ COPY --from=boat-cli /boat /usr/local/bin/boat
 RUN ln -s boat /usr/local/bin/host \
  && chmod 0440 /etc/sudoers.d/dev && visudo -cf /etc/sudoers.d/dev \
  && chmod 755 /usr/local/lib/boat/boat-agent.py \
+ && python3 -I -c 'import py_compile as c; d = "/usr/local/lib/boat/"; h = c.PycInvalidationMode.CHECKED_HASH; c.compile(d + "boat-agent.py", d + "boat-agent.pyc", doraise=True, invalidation_mode=h); c.compile(d + "boat_ops.py", doraise=True, invalidation_mode=h)' \
  && chmod 0555 /usr/local/libexec/boat-ssh-authorize \
  && useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin boat-ssh \
  && install -d -m 755 -o root -g root /etc/boat \
- && chmod 0555 /usr/local/lib/boat/prepare-managed-env \
+ && chmod 0555 /usr/local/lib/boat/prepare-managed-env /usr/local/lib/boat/growfs \
  && python3 -I /usr/local/lib/boat/prepare-managed-env --image-setup \
  && install -d -m 700 -o root -g root /etc/boat/ssh-legacy-archive /var/lib/boat-ssh/legacy \
  && python3 -I -c 'import importlib.machinery, importlib.util, os; loader = importlib.machinery.SourceFileLoader("a", "/usr/local/libexec/boat-ssh-authorize"); spec = importlib.util.spec_from_loader("a", loader); mod = importlib.util.module_from_spec(spec); loader.exec_module(mod); mod.DROPIN_PATH.parent.mkdir(mode=0o755, parents=True, exist_ok=True); mod.DROPIN_PATH.write_bytes(mod.SYSTEMD_POLICY.encode()); os.chmod(mod.DROPIN_PATH, 0o644); assert mod.exact_root_file(mod.DROPIN_PATH, mod.SYSTEMD_POLICY.encode(), 0o644); policy = mod.sshd_policy(mod.installed_users()).encode(); mod.SSHD_CONFIG.parent.mkdir(mode=0o755, parents=True, exist_ok=True); mod.SSHD_CONFIG.write_bytes(policy); os.chmod(mod.SSHD_CONFIG, 0o644); assert mod.exact_root_file(mod.SSHD_CONFIG, policy, 0o644)' \
  && echo 'export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"' >> /home/dev/.profile \
  && printf '\nif [ -r /etc/boat/env ]; then . /etc/boat/env; fi\n' >> /etc/bash.bashrc \
  && mkdir -p /etc/systemd/network && ln -sf /dev/null /etc/systemd/network/99-default.link \
- && systemctl enable boat-managed-env.service boat-agent.service boat-growfs.service docker.service ssh.service \
+ && systemctl enable boat-managed-env.service boat-agent.service boat-growfs.service boat-booted.service docker.service ssh.service \
  && (systemctl disable ssh.socket 2>/dev/null || true) \
  && systemctl mask ssh.socket apt-daily.timer apt-daily-upgrade.timer motd-news.timer \
       e2scrub_reap.service systemd-networkd-wait-online.service cloud-init.target \
+ && systemctl mask modprobe@.service systemd-modules-load.service \
+ && systemctl mask proc-sys-fs-binfmt_misc.automount \
+ && systemctl add-wants sysinit.target proc-sys-fs-binfmt_misc.mount \
+ && mkdir -p /etc/systemd/system-generators \
+ && for g in bless-boot cryptsetup debug gpt-auto hibernate-resume integritysetup run system-update veritysetup; do \
+      ln -s /dev/null "/etc/systemd/system-generators/systemd-$g-generator"; done \
  && systemctl set-default multi-user.target \
  && rm -f /etc/ssh/ssh_host_* && : > /etc/machine-id \
  && rm -rf /var/lib/apt/lists/* /var/cache/* /var/log/*.log /tmp/* /root/.npm /root/.cache /home/dev/.cache

@@ -1,0 +1,5 @@
+swiotlb=noforce dhash_entries=262144 ihash_entries=131072 console=ttyS0 quiet reboot=k panic=1 pci=off root=/dev/vda rw initcall_debug log_buf_len=4M ip=10.200.0.10::10.200.0.1:255.255.0.0:tl-head:eth0:off pci=off virtio_mmio.device=4K@0xc0001000:5 root=/dev/vda rw virtio_mmio.device=4K@0xc0002000:6 virtio_mmio.device=4K@0xc0003000:7 virtio_mmio.device=4K@0xc0004000:8
+Linux tl-head 6.1.191 #1 SMP PREEMPT_DYNAMIC Fri Dec 25 11:50:05 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+               total        used        free      shared  buff/cache   available
+Mem:            8020         323        7729           0         186        7696
+Swap:              0           0           0

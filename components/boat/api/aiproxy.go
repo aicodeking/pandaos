@@ -558,8 +558,10 @@ func (s *server) aiProxy(w http.ResponseWriter, r *http.Request) {
 	flusher, _ := w.(http.Flusher)
 	buf := make([]byte, 32<<10)
 	gone, drained := false, 0
+	var rerr error
 	for {
-		n, rerr := resp.Body.Read(buf)
+		var n int
+		n, rerr = resp.Body.Read(buf)
 		if n > 0 {
 			tap.Write(buf[:n])
 			if gone {
@@ -583,7 +585,7 @@ func (s *server) aiProxy(w http.ResponseWriter, r *http.Request) {
 	if unmetered {
 		// The request is counted (requests) with zero tokens and flagged in the usage
 		// rows (unmetered); this line says why.
-		log.Printf("ai proxy: unmetered response: vm %s %s %s status %d (no usage object seen%s)", vmID, provider, r.PathValue("path"), resp.StatusCode, map[bool]string{true: "; client left", false: ""}[gone])
+		log.Printf("ai proxy: unmetered response: vm %s %s %s status %d (no usage object seen%s; body ended with %v)", vmID, provider, r.PathValue("path"), resp.StatusCode, map[bool]string{true: "; client left", false: ""}[gone], rerr)
 	}
 	s.aiMeter.record(vm.TeamID, vmID, provider, model, in, out, unmetered)
 }
