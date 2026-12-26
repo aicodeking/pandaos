@@ -25,6 +25,10 @@ on:
         description: "Paired rounds per host setting"
         type: number
         default: 12
+      pager_disk:
+        description: "Random disk writes with and without the pager (bench/kernel/pagerdisk.py), with a profile"
+        type: boolean
+        default: false
   push:
     branches: [agent/kernel]
     paths:
@@ -165,6 +169,15 @@ jobs:
           sudo bench/kernel/install-images.sh "$BENCH_STATE" base2=/mnt/base
           set -o pipefail
           python3 bench/kernel/disk.py --out out/boot/disk.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Random disk writes with and without the pager
+        if: inputs.pager_disk
+        run: |
+          . "$BENCH_WORK/env"
+          sudo apt-get update -qq; sudo apt-get install -y -qq "linux-tools-$(uname -r)" >/dev/null || true
+          sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
+          mkdir -p out/boot; set -o pipefail
+          sudo BOATD_CONFIG="$BOATD_CONFIG" BENCH_STATE="$BENCH_STATE" python3 -B bench/kernel/pagerdisk.py --perf --out out/boot/pagerdisk.json | tee out/boot/pagerdisk.txt
+          grep '^pagerdisk:' out/boot/pagerdisk.txt >>"$GITHUB_STEP_SUMMARY"
       - name: Cold create A/B, boot timelines
         env:
           SAMPLES: ${{ inputs.samples || 20 }}
