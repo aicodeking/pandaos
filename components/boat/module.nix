@@ -196,7 +196,8 @@ let
   // lib.optionalAttrs (cfg.vmApiUrl != null) { hostHttpsPort = 443; }
   # Trusted: creates restore a booted template (0.32 s instead of 1.58 s cold, boat-e2e).
   # One template per image + size in use, kept on disk, not in RAM. untrusted.json and
-  # hugePages turn it off again below.
+  # hugePages turn it off again below. Restores use boatd's own default (uffdRestore, on; off with
+  # hugePages). warmSpares is opt-in: each spare holds RAM, see docs/boat.md "Speed and RAM".
   // { warmPool = true; }
   // lib.optionalAttrs cfg.untrustedTenants untrustedSettings
   # Firecracker supports none of these with huge pages (boatd checks).

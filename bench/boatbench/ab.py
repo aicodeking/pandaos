@@ -20,8 +20,9 @@ import report
 
 METRICS = ("create_ready_s", "from_snapshot_ready_s", "fork_ready_s", "resume_ready_s", "resume_again_ready_s",
            "snapshot_s", "stop_s",
-           "exec_rtt_p50_ms", "exec_rtt_p95_ms", "api_rtt_p50_ms", "quick_write_mibps", "quick_read_mibps")
-HIGHER = ("quick_write_mibps", "quick_read_mibps")  # is better
+           "exec_rtt_p50_ms", "exec_rtt_p95_ms", "api_rtt_p50_ms", "quick_write_mibps", "quick_read_mibps",
+           "rand_write_iops", "rand_read_iops")
+HIGHER = ("quick_write_mibps", "quick_read_mibps", "rand_write_iops", "rand_read_iops")  # is better
 TARGETS = ("create_ready_s", "fork_ready_s", "resume_ready_s")
 TARGET_SPEEDUP = 2.0
 LINE = re.compile(r"op-timing op=(\S+) vm=\S+ ok=true total_us=(\d+)(.*)$")

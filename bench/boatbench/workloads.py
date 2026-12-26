@@ -73,10 +73,14 @@ echo "BB_JSON {{\\"node\\": \\"$($B/node/bin/node --version)\\"}}"
 
 NODE_RUN = "cd /tmp/bb/wtb/web-tooling-benchmark-0.5.3 && /tmp/bb/node/bin/node dist/cli.js"
 
-DISK = r"""
-D=$HOME/bbdisk; rm -rf "$D"; mkdir -p "$D"
+FIO_INSTALL = r"""
 command -v fio >/dev/null || timeout 300 sh -c 'sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq fio >/dev/null 2>&1 ||
   { sudo -n apt-get update -qq >/dev/null 2>&1 && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq fio >/dev/null 2>&1; }' || true
+"""
+
+DISK = r"""
+D=$HOME/bbdisk; rm -rf "$D"; mkdir -p "$D"
+""" + FIO_INSTALL + r"""
 BBD=$D python3 - <<'PY'
 import json, os, re, shutil, subprocess
 d = os.environ["BBD"]; f = os.path.join(d, "f")
@@ -159,6 +163,22 @@ f=$HOME/bbquick
 w=$(dd if=/dev/zero of=$f bs=1M count=512 oflag=direct conv=fsync 2>&1 | sed -n 's/^.*copied, \([0-9.]*\) s.*/\1/p')
 r=$(dd if=$f of=/dev/null bs=1M iflag=direct 2>&1 | sed -n 's/^.*copied, \([0-9.]*\) s.*/\1/p'); rm -f $f
 awk -v w="$w" -v r="$r" 'BEGIN { printf "BB_JSON {\"quick_write_mibps\": %.1f, \"quick_read_mibps\": %.1f}\n", 512/w, 512/r }'
+"""
+
+# DISK's two unpinned random jobs alone, on a file already written (~45 s): enough VMs per side to
+# tell a change from the vCPU that fio happens to run on.
+DISK_RANDOM = r"""
+set -e
+f=$HOME/bbrandom
+""" + FIO_INSTALL + r"""
+one() { fio --name=bb --filename=$f --size=2G --direct=1 --ioengine=libaio --numjobs=1 --iodepth=32 --group_reporting --output-format=json "$@"; }
+one --rw=write --bs=1M >/dev/null
+w=$(one --rw=randwrite --bs=4k --time_based --runtime=15); r=$(one --rw=randread --bs=4k --time_based --runtime=15); rm -f $f
+W="$w" R="$r" python3 - <<'PY'
+import json, os
+job = lambda name, field: round(json.loads(os.environ[name])["jobs"][0][field]["iops"])
+print("BB_JSON " + json.dumps({"rand_write_iops": job("W", "write"), "rand_read_iops": job("R", "read")}))
+PY
 """
 
 NET = r"""

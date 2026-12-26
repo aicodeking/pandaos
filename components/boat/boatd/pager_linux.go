@@ -47,6 +47,8 @@ const (
 	madvPopulateRead = 22
 )
 
+var uffdDev = "/dev/userfaultfd" // tests take it away
+
 // StartPager runs a pager for vmm in the VM's cgroup. It inherits the listening socket,
 // the memory file, its hot layers and a pidfd of the VMM, so it opens nothing itself:
 // it starts in namespaces of its own and locks itself up before it reads any of them.
@@ -54,7 +56,7 @@ func (p realProcs) StartPager(v VM, root string, ws []pageRange, layers []*memLa
 	if !p.cfg.cgroupLimits || p.cfg.CgroupParent == "" {
 		return 0, errors.New("needs the VM's cgroup")
 	}
-	if _, err := os.Stat("/dev/userfaultfd"); err != nil {
+	if _, err := os.Stat(uffdDev); err != nil {
 		return 0, err // the jailer puts it into the jail; without it Firecracker could not load
 	}
 	self, err := os.Executable()

@@ -29,6 +29,28 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+// uffdRestore is on unless the file says otherwise. A hugePages config from before it was
+// (Firecracker cannot have both) still loads, without it.
+func TestUffdRestoreIsTheDefault(t *testing.T) {
+	const huge = `"hugePages":true,"balloon":false,"diffSnapshots":false`
+	p := filepath.Join(t.TempDir(), "boatd.json")
+	if c, err := loadConfig(p); err != nil || !c.UffdRestore { // no file
+		t.Fatalf("no config: %t %v", c.UffdRestore, err)
+	}
+	for text, want := range map[string]bool{`{}`: true, `{"warmPool":true}`: true, `{"hugePages":false}`: true, `{"uffdRestore":true}`: true,
+		`{"uffdRestore":false}`: false, `{"warmPool":true,"uffdRestore":false}`: false,
+		`{` + huge + `}`: false, `{` + huge + `,"warmPool":false}`: false, `{"uffdRestore":false,` + huge + `}`: false} {
+		os.WriteFile(p, []byte(text), 0o600)
+		if c, err := loadConfig(p); err != nil || c.UffdRestore != want {
+			t.Errorf("%s: uffdRestore %t, want %t (%v)", text, c.UffdRestore, want, err)
+		}
+	}
+	os.WriteFile(p, []byte(`{"uffdRestore":true,`+huge+`}`), 0o600)
+	if _, err := loadConfig(p); err == nil || !strings.Contains(err.Error(), "uffdRestore") {
+		t.Errorf("both asked for: %v", err)
+	}
+}
+
 func TestJailerMemoryLimits(t *testing.T) {
 	c := defaultConfig()
 	c.cgroupLimits = true

@@ -154,6 +154,16 @@ func TestPagerRefusesALayoutOutsideItsFile(t *testing.T) {
 	}
 }
 
+// A kernel without /dev/userfaultfd: the restore maps the memory file (TestPagedRestoreAndFallback).
+func TestStartPagerNeedsUserfaultfd(t *testing.T) {
+	defer func(d string) { uffdDev = d }(uffdDev)
+	uffdDev = filepath.Join(t.TempDir(), "none")
+	p := realProcs{Config{cgroupLimits: true, CgroupParent: "boat"}}
+	if _, err := p.StartPager(VM{ID: "vm-a"}, t.TempDir(), nil, nil, pagerCluster, 1, 1, os.Getpid()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("started without a userfaultfd: %v", err)
+	}
+}
+
 func TestStartPagerNeedsTheVMsCgroup(t *testing.T) {
 	if _, err := (realProcs{}).StartPager(VM{ID: "vm-a"}, t.TempDir(), nil, nil, pagerCluster, 1, 1, os.Getpid()); err == nil || errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("started without a cgroup: %v", err)

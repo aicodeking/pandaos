@@ -106,7 +106,7 @@ type Config struct {
 	WarmPool       bool   `json:"warmPool"`       // create restores a booted template of the image + size
 	WarmSpares     int    `json:"warmSpares"`     // with warmPool: VMs kept restored and idle on the whole host, at most one per team, image and size (spare.go); each holds its RAM; 0 = off
 	KSMTeam        string `json:"ksmTeam"`        // "" off; one team's VMs may merge; "*" all (one trust domain only)
-	UffdRestore    bool   `json:"uffdRestore"`    // restores copy the recorded working set ahead through a pager process per VM (pager.go); needs cgroup limits, else the memory file is mapped
+	UffdRestore    bool   `json:"uffdRestore"`    // default on, off with hugePages: restores copy the recorded working set ahead through a pager process per VM (pager.go); needs cgroup limits and /dev/userfaultfd, else the memory file is mapped
 	VCPUCPUWeight  int    `json:"vcpuCpuWeight"`  // cpu.weight of <vm>/vcpu, the VM's vCPU threads apart from the VMM thread (vcpucg.go); 0 = one cgroup
 	CPUTraceS      int    `json:"cpuTraceS"`      // log each running VM's per-thread CPU and PSI every N s; 0 = off
 	// HugePages: guest memory on 2 MiB hugetlbfs pages (Firecracker huge_pages). Needs host
@@ -194,6 +194,7 @@ func defaultConfig() Config {
 		Subnet:            "10.200.0.0/16",
 		DNS:               []string{"1.1.1.1", "9.9.9.9"},
 		VCPUCPUWeight:     100,
+		UffdRestore:       true,
 		PortMin:           20000,
 		PortMax:           40000,
 		DesktopPort:       6080,
@@ -252,6 +253,15 @@ func loadConfig(path string) (Config, error) {
 	if err == nil {
 		sizes := c.Sizes
 		c.Sizes = nil
+		// hugePages works without uffdRestore only: a config that asks for it and says
+		// nothing about uffdRestore turns the default off. One that asks for both is refused.
+		var ask struct {
+			HugePages bool `json:"hugePages"`
+		}
+		if err := json.Unmarshal(data, &ask); err != nil {
+			return c, fmt.Errorf("%s: %w", path, err)
+		}
+		c.UffdRestore = !ask.HugePages
 		if err := json.Unmarshal(data, &c); err != nil {
 			return c, fmt.Errorf("%s: %w", path, err)
 		}
@@ -349,7 +359,7 @@ func (c Config) validate() error {
 		return fmt.Errorf("warmSpares must be >= 0 and needs warmPool")
 	}
 	if c.UffdRestore && c.HugePages {
-		return fmt.Errorf("uffdRestore needs hugePages off")
+		return fmt.Errorf("uffdRestore needs hugePages off: remove one of them (uffdRestore is off by default with hugePages)")
 	}
 	if c.UplinkSharePct < 0 || c.UplinkSharePct > 100 || c.JailGID < 0 {
 		return fmt.Errorf("uplinkSharePct must be 0-100 and jailGid >= 0")

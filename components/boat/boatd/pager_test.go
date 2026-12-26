@@ -99,9 +99,62 @@ func TestPagerAcrossBoatdRestart(t *testing.T) {
 	}
 }
 
+// A VM that an older boatd suspended resumes under this one. That boatd had no pager,
+// recorded no load, no host boot and no need_identity.
+func TestSuspendedByAnOlderBoatd(t *testing.T) {
+	m, h := newTestManager(t, func(c *Config) { c.UffdRestore = false })
+	ctx, v := context.Background(), mustCreate(t, m, CreateReq{Team: "t"})
+	putKeep(t, m, v.ID)
+	if _, err := m.Stop(ctx, v.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the snapshot to be durable", func() bool { return onDisk(t, m, v.ID).SnapSynced })
+	m.closeWatches()
+	rec, err := os.ReadFile(filepath.Join(m.vmDir(v.ID), "vm.json"))
+	if err != nil || strings.Contains(string(rec), "need_identity") {
+		t.Fatalf("%v %s", err, rec)
+	}
+	for _, f := range []string{filepath.Join(m.vmDir(v.ID), loadMark), filepath.Join(m.vmDir(v.ID), wsFile), filepath.Join(m.cfg.StateDir, hostBoot)} {
+		os.Remove(f)
+	}
+	cfg := m.cfg
+	cfg.UffdRestore = defaultConfig().UffdRestore
+	m2, err := newManager(cfg, h.run, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m2.closeWatches)
+	v, err = m2.Start(ctx, v.ID, nil)
+	if err != nil || !v.AgentReady || v.Error != "" {
+		t.Fatalf("start: %+v %v", v, err)
+	}
+	if fc := h.fcOf(t, m2, v.ID); !fc.called("PUT /snapshot/load") || !fc.called("backend Uffd") {
+		t.Fatal("it did not resume from its memory with a pager")
+	}
+	keepsData(t, m2, v.ID)
+}
+
+// A pager that dies before the guest answered takes its VMM with it. That guest did
+// nothing yet, so the memory is loaded once more, by a new VMM with a new pager.
+func TestPagerThatDiesDuringTheLoad(t *testing.T) {
+	m, h, id := stoppedVM(t, nil)
+	h.nextLoads(func(f *fakeFC) {
+		h.Kill(h.pagerOf(f.pid))
+		<-f.done
+	})
+	v, err := m.Start(context.Background(), id, nil)
+	if err != nil || !v.AgentReady || v.Error != "" {
+		t.Fatalf("start: %+v %v", v, err)
+	}
+	if loads, boots := h.loads(id); loads != 2 || boots != 1 || len(h.pagerRuns) != 2 {
+		t.Fatalf("%d loads, %d boots, %d pagers", loads, boots, len(h.pagerRuns))
+	}
+	keepsData(t, m, id)
+	noLeaks(t, m, h)
+}
+
 func TestUffdRestoreConfig(t *testing.T) {
 	c := defaultConfig()
-	c.UffdRestore = true
 	if err := c.validate(); err != nil {
 		t.Fatal(err)
 	}
