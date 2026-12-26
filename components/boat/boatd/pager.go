@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"log"
 	"os"
@@ -42,21 +43,38 @@ const (
 	pagerSays    = "pager:" // starts its line in firecracker.log
 )
 
+var errNothingToPage = errors.New("no working set and no hot layers: the file is mapped")
+
 // startPager starts the pager of v's VMM and reports whether the restore can use it.
+//
+// Without a recorded working set and without hot layers the pager has nothing to copy
+// ahead, and serving each fault through it costs more than the kernel's own fault on the
+// mapped file (an untrusted create from a snapshot of a cold-booted VM: 0.82x). The file is
+// mapped then; the next dump records the working set from the file's page cache
+// (touchedRanges), as without uffdRestore. The warm template's recording run is the one
+// exception: its pager logs each fault (recordWarmWS).
 func (m *Manager) startPager(v VM, root string, uid, gid, vmm int) bool {
-	ws := loadWS(m.vmDir(v.ID))
 	if !m.cfg.UffdRestore {
 		return false
 	}
+	ws := loadWS(m.vmDir(v.ID))
+	recording := len(ws) == 0 && v.Team == warmTeam
 	cluster := pagerCluster
-	if len(ws) == 0 && v.Team == warmTeam { // recordWarmWS: every page faults on its own
+	if recording { // recordWarmWS: every page faults on its own
 		cluster = wsPage
 	}
 	var pid int
 	var err error
 	m.withHotLayers(filepath.Join(root, memFile), func(layers []*memLayer) {
+		if len(ws) == 0 && len(layers) == 0 && !recording {
+			err = errNothingToPage
+			return
+		}
 		pid, err = m.procs.StartPager(v, root, ws, layers, cluster, uid, gid, vmm)
 	})
+	if err == errNothingToPage {
+		return false
+	}
 	if err == nil {
 		err = os.WriteFile(filepath.Join(m.vmDir(v.ID), pagerPID), []byte(strconv.Itoa(pid)), 0o600)
 		if err != nil {

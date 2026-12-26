@@ -128,8 +128,9 @@ func TestSuspendedByAnOlderBoatd(t *testing.T) {
 	if err != nil || !v.AgentReady || v.Error != "" {
 		t.Fatalf("start: %+v %v", v, err)
 	}
-	if fc := h.fcOf(t, m2, v.ID); !fc.called("PUT /snapshot/load") || !fc.called("backend Uffd") {
-		t.Fatal("it did not resume from its memory with a pager")
+	// That boatd recorded no working set, so the memory file is mapped (startPager).
+	if fc := h.fcOf(t, m2, v.ID); !fc.called("PUT /snapshot/load") || !fc.called("backend File") {
+		t.Fatal("it did not resume from its memory")
 	}
 	keepsData(t, m2, v.ID)
 }
@@ -138,7 +139,7 @@ func TestSuspendedByAnOlderBoatd(t *testing.T) {
 // nothing yet, so the memory is loaded once more, by a new VMM from the memory file: the
 // pager may die again (resume_backend_test.go).
 func TestPagerThatDiesDuringTheLoad(t *testing.T) {
-	m, h, id := stoppedVM(t, nil)
+	m, h, id := pagedStopped(t)
 	h.nextLoads(func(f *fakeFC) {
 		h.Kill(h.pagerOf(f.pid))
 		<-f.done
@@ -249,9 +250,11 @@ func TestPagerLinesAreBounded(t *testing.T) {
 	}
 }
 
-// The first resume of a cold-booted VM has no recorded working set: its pager starts
-// anyway, and the next resume knows every page that this one copied.
-func TestFirstResumeRecordsAWorkingSet(t *testing.T) {
+// The first resume of a cold-booted VM has no recorded working set and no hot layers: the
+// pager would copy nothing ahead, so the memory file is mapped (the next dump records the
+// working set from its page cache, touchedRanges). With a working set the pager starts, and
+// its faults join the next working set.
+func TestNoPagerWithoutAWorkingSet(t *testing.T) {
 	m, h := newTestManager(t, func(c *Config) { c.UffdRestore = true })
 	ctx, v := context.Background(), mustCreate(t, m, CreateReq{Team: "t"})
 	restart := func(between func()) {
@@ -265,7 +268,11 @@ func TestFirstResumeRecordsAWorkingSet(t *testing.T) {
 		}
 	}
 	restart(func() {})
-	if len(h.pagerRuns) != 1 || len(h.pagerRuns[0].ws) != 0 || h.pagerRuns[0].cluster != pagerCluster {
+	if len(h.pagerRuns) != 0 || m.pagerOf(v.ID) != 0 || !h.fcOf(t, m, v.ID).called("backend File") {
+		t.Fatalf("a restore with nothing to copy ahead got a pager: %+v", h.pagerRuns)
+	}
+	restart(func() { saveWS(m.vmDir(v.ID), []pageRange{{0, wsPage}}, nil) })
+	if len(h.pagerRuns) != 1 || len(h.pagerRuns[0].ws) != 1 || h.pagerRuns[0].cluster != pagerCluster {
 		t.Fatalf("pagers: %+v", h.pagerRuns)
 	}
 	const at = 5<<20 + 3*wsPage
@@ -273,7 +280,7 @@ func TestFirstResumeRecordsAWorkingSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	restart(func() {
-		if got, want := readWS(m.vmDir(v.ID)).Need, []pageRange{{at, pagerCluster - 3*wsPage}}; !reflect.DeepEqual(got, want) {
+		if got, want := readWS(m.vmDir(v.ID)).Need, []pageRange{{0, wsPage}, {at, wsPage}}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("working set %v, want %v", got, want)
 		}
 	})
