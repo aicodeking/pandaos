@@ -56,6 +56,9 @@ const (
 
 var uffdDev = "/dev/userfaultfd" // tests take it away
 
+// pagerWritableEnv tells a pager that Config.PagerWritable is on.
+const pagerWritableEnv = "BOAT_PAGER_WRITABLE"
+
 // StartPager runs a pager for vmm in the VM's cgroup. It inherits the listening socket,
 // the memory file, its hot layers and a pidfd of the VMM, so it opens nothing itself:
 // it starts in namespaces of its own and locks itself up before it reads any of them.
@@ -116,6 +119,9 @@ func (p realProcs) StartPager(v VM, root string, ws []pageRange, layers []*memLa
 	}
 	cmd := exec.Command(self, pagerArg, v.ID, jail, strconv.Itoa(uid), strconv.Itoa(gid), strconv.Itoa(cluster))
 	cmd.Dir, cmd.Env = "/", []string{"GOMAXPROCS=4", "GOMEMLIMIT=16MiB"}
+	if p.cfg.PagerWritable {
+		cmd.Env = append(cmd.Env, pagerWritableEnv+"=1")
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(stdin), logf, logf
 	cmd.ExtraFiles = extra
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, UseCgroupFD: true, CgroupFD: int(cg.Fd()),
@@ -202,6 +208,7 @@ func servePager(uid int, cluster uint64) error {
 		return err
 	}
 	p.log, p.setup, p.settle = os.NewFile(5, pagerLog), setup, pagerSettle
+	p.writable = os.Getenv(pagerWritableEnv) == "1"
 	p.cluster = max(cluster/p.page, 1) * p.page
 	return p.serve(vmmFD, ws)
 }
@@ -364,20 +371,21 @@ func waitReadable(fd, vmmFD int) (gone bool, err error) {
 // after it one step, against the reading of the event that says so: until that is read,
 // the kernel refuses the copy (EAGAIN). Nothing reads the disk with mu held.
 type pager struct {
-	uffd    int
-	regions []guestRegion
-	mem     *memSource
-	page    uint64
-	cluster uint64      // copied around a fault
-	die     func(error) // the guest cannot go on
-	log     io.Writer
-	logged  int
-	served  atomic.Int64
-	protect uint64        // the copy mode of the pages around a fault, see keepClean
-	free    int64         // faults until then
-	setup   time.Duration // until it could take the VMM's call
-	settle  time.Duration // from the working set to giveBack; 0: never
-	source  sync.RWMutex  // over mem; written with TryLock only: a waiting writer would stop serve, which its readers wait for
+	uffd     int
+	regions  []guestRegion
+	mem      *memSource
+	page     uint64
+	cluster  uint64      // copied around a fault
+	die      func(error) // the guest cannot go on
+	log      io.Writer
+	logged   int
+	served   atomic.Int64
+	protect  uint64        // the copy mode of the pages around a fault, see keepClean
+	writable bool          // pagerWritable: no keepClean, every copy writable
+	free     int64         // faults until then
+	setup    time.Duration // until it could take the VMM's call
+	settle   time.Duration // from the working set to giveBack; 0: never
+	source   sync.RWMutex  // over mem; written with TryLock only: a waiting writer would stop serve, which its readers wait for
 
 	mu      sync.RWMutex
 	removed []uint64 // bitmap over mem: pages that read as zeros now
@@ -422,7 +430,9 @@ func (p *pager) keepClean() {
 }
 
 func (p *pager) serve(vmmFD int, ws []pageRange) error {
-	p.keepClean()
+	if !p.writable {
+		p.keepClean()
+	}
 	queue := make(chan pageFault, pagerQueue)
 	for range pagerWorkers {
 		go func() {

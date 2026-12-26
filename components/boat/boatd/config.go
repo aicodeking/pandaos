@@ -107,6 +107,7 @@ type Config struct {
 	WarmSpares     int    `json:"warmSpares"`     // with warmPool: VMs kept restored and idle on the whole host, at most one per team, image and size (spare.go); each holds its RAM; 0 = off
 	KSMTeam        string `json:"ksmTeam"`        // "" off; one team's VMs may merge; "*" all (one trust domain only)
 	UffdRestore    bool   `json:"uffdRestore"`    // default on, off with hugePages: restores copy the recorded working set ahead through a pager process per VM (pager.go); needs cgroup limits and /dev/userfaultfd, else the memory file is mapped
+	PagerWritable  bool   `json:"pagerWritable"`  // diagnosis, default off: the pager copies every page writable (no keepClean), so a stop after a resume may write all that the guest read
 	VCPUCPUWeight  int    `json:"vcpuCpuWeight"`  // cpu.weight of <vm>/vcpu, the VM's vCPU threads apart from the VMM thread (vcpucg.go); 0 = one cgroup
 	CPUTraceS      int    `json:"cpuTraceS"`      // log each running VM's per-thread CPU and PSI every N s; 0 = off
 	// HugePages: guest memory on 2 MiB hugetlbfs pages (Firecracker huge_pages). Needs host
