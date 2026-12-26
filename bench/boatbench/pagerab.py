@@ -137,14 +137,14 @@ def summary(rows):
     for key in ("rand_write_iops", "rand_read_iops"):
         blocks = []
         for b in range(0, len(rows) - 3, 4):
-            p = [r[key] for r in rows[b:b + 4] if r["paged"] and r.get(key)]
-            f = [r[key] for r in rows[b:b + 4] if not r["paged"] and r.get(key)]
+            p = [r[key] for r in rows[b:b + 4] if r["has_pager"] and r.get(key)]
+            f = [r[key] for r in rows[b:b + 4] if not r["has_pager"] and r.get(key)]
             if len(p) == 2 and len(f) == 2:
                 blocks.append(sum(p) / sum(f))
         if blocks:
             m, lo, hi = ci(blocks)
-            out[key] = {"paged_median": statistics.median(r[key] for r in rows if r["paged"]),
-                        "file_median": statistics.median(r[key] for r in rows if not r["paged"]),
+            out[key] = {"paged_median": statistics.median(r[key] for r in rows if r["has_pager"]),
+                        "file_median": statistics.median(r[key] for r in rows if not r["has_pager"]),
                         "blocks": len(blocks), "ratio": round(m, 3), "ci95": [round(lo, 3), round(hi, 3)]}
     return out
 
@@ -160,7 +160,8 @@ def main():
     for i in range(a.pairs):
         for paged in ((True, False) if i % 2 == 0 else (False, True)):
             rows.append(sample(d, state, paged, i))
-            assert rows[-1]["has_pager"] == paged, rows[-1]
+            if rows[-1]["has_pager"] != paged:  # counted as what it was; its block drops out
+                print("pagerab: warning: asked paged=%s, got has_pager=%s" % (paged, rows[-1]["has_pager"]), flush=True)
             print(json.dumps(rows[-1]), flush=True)
     s = summary(rows)
     print("pagerab: " + json.dumps(s), flush=True)

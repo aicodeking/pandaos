@@ -373,6 +373,8 @@ jobs:
           PAIRS: ${{ inputs.repeats }}
           BENCH_WORK: /mnt/bb-pager
           BENCH_STATE: /var/lib/bb-pager
+        # Two boatds in turn: the shipped pager, then one that copies every page writable
+        # (pagerWritable). Spares off: a create must restore while the device is (not) there.
         run: |
           set -o pipefail
           lscpu | grep -E 'Model name|^CPU\(s\)' | tee hw.txt; uname -r | tee -a hw.txt; free -m | tee -a hw.txt
@@ -380,16 +382,22 @@ jobs:
           command -v conntrack || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq conntrack >/dev/null
           sudo apt-get update -qq; sudo apt-get install -y -qq "linux-tools-$(uname -r)" >/dev/null || true
           sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
-          bench/boatbench/stack.sh up "$OUT"
           rc=0
-          (set -a; . "$BENCH_WORK/env"; set +a  # sudo keeps no environment here: pass it
-           sudo env PATH="$PATH" BOAT_URL="$BOAT_URL" BOAT_KEY="$BOAT_KEY" BENCH_STATE="$BENCH_STATE" \
-             python3 -B bench/boatbench/pagerab.py --pairs "$PAIRS" --out results/pagerab --profile) \
-            | tee results/pagerab/pagerab.txt || rc=$?
-          sudo cp "$BENCH_WORK/boatd.log" results/pagerab/boatd.log || true
-          sudo chown -R "$(id -u):$(id -g)" results
-          grep '^pagerab:' results/pagerab/pagerab.txt >>"$GITHUB_STEP_SUMMARY" || true
-          bench/boatbench/stack.sh down
+          one() { # tag boatd-options
+            export BOATBENCH_BOATD_OPTIONS="$2"
+            bench/boatbench/stack.sh up "$OUT" || { rc=1; return; }
+            (set -a; . "$BENCH_WORK/env"; set +a  # sudo keeps no environment here: pass it
+             sudo env PATH="$PATH" BOAT_URL="$BOAT_URL" BOAT_KEY="$BOAT_KEY" BENCH_STATE="$BENCH_STATE" \
+               python3 -B bench/boatbench/pagerab.py --pairs "$PAIRS" --out "results/pagerab/$1" --profile) \
+              | tee "results/pagerab/$1.txt" || rc=$?
+            sudo cp "$BENCH_WORK/boatd.log" "results/pagerab/$1-boatd.log" || true
+            sudo chown -R "$(id -u):$(id -g)" results
+            grep '^pagerab:' "results/pagerab/$1.txt" | sed "s/^/$1 /" >>"$GITHUB_STEP_SUMMARY" || true
+            bench/boatbench/stack.sh down
+            sudo rm -rf "$BENCH_WORK/state.img" "$BENCH_WORK/api" "$BENCH_WORK/run"
+          }
+          one protect '{"warmSpares": 0}'
+          one writable '{"warmSpares": 0, "pagerWritable": true}'
           exit "$rc"
       - name: Report
         if: always() && inputs.sides == 'ab'
