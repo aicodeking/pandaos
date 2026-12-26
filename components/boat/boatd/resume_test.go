@@ -385,3 +385,31 @@ func TestTapFrames(t *testing.T) {
 		}
 	}
 }
+
+// stopUnfencedGuests holds no lifecycle lock: watch, woken by its kill, must not
+// turn the Error it recorded into a plain stop.
+func TestWatchKeepsAQuarantineError(t *testing.T) {
+	m, _ := newTestManager(t, nil)
+	v, err := m.Create(context.Background(), CreateReq{Team: "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.procs = &quarantineOnKill{procs: m.procs, m: m, id: v.ID}
+	done := make(chan struct{})
+	close(done)
+	m.watch(v.ID, v.PID, done)
+	if got, _ := m.get(v.ID); got.State != Error || got.Error != "quarantined" {
+		t.Fatalf("watch overwrote the error: %s %q", got.State, got.Error)
+	}
+}
+
+// quarantineOnKill records the Error between watch's check and its update.
+type quarantineOnKill struct {
+	procs
+	m  *Manager
+	id string
+}
+
+func (q *quarantineOnKill) Kill(pid int) {
+	q.m.update(q.id, "quarantine failed", func(x *VM) { x.State, x.PID, x.Error = Error, 0, "quarantined" })
+}

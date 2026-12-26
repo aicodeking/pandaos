@@ -1571,6 +1571,9 @@ func (m *Manager) watch(id string, pid int, done <-chan struct{}) {
 	delVMNet(m.run, v)
 	aside := m.setAside(id) // adopted, and dead before its guest answered
 	if _, err := m.update(id, "exited", func(v *VM) {
+		if v.PID != pid || v.State != Running {
+			return // stopUnfencedGuests (no lifecycle lock) killed it and said why
+		}
 		v.State, v.PID, v.HasSnapshot, v.AgentReady = Stopped, 0, false, false
 		if aside {
 			v.Error = errMayHaveRun.Error()
@@ -1584,6 +1587,11 @@ func (m *Manager) watch(id string, pid int, done <-chan struct{}) {
 // killWait kills the VM's firecracker and waits for it to be gone.
 func (m *Manager) killWait(id string, pid int) {
 	defer m.reapPager(id)
+	m.killVMM(id, pid)
+}
+
+// killVMM is killWait without the wait for the VM's pager.
+func (m *Manager) killVMM(id string, pid int) {
 	closeAgentConns(filepath.Join(m.root(id), vsockUDS)) // the guest's vsock dies with the VMM
 	if pid <= 0 {
 		return
@@ -1909,7 +1917,7 @@ func (m *Manager) stopUnfencedGuests(vms []VM) {
 		if err != nil || current.PID != v.PID || current.SSHBootEpoch != v.SSHBootEpoch {
 			continue
 		}
-		m.killWait(v.ID, v.PID)
+		m.killVMM(v.ID, v.PID) // the pager waits: watch must not record a plain stop first
 		m.mu.Lock()
 		current, ok := m.vms[v.ID]
 		if ok && current.PID == v.PID && current.SSHBootEpoch == v.SSHBootEpoch {
@@ -1923,8 +1931,10 @@ func (m *Manager) stopUnfencedGuests(vms []VM) {
 			if err := finish(); err != nil {
 				log.Printf("%s: quarantine failure state: %v", v.ID, err)
 			}
+			m.reapPager(v.ID)
 			continue
 		}
 		m.mu.Unlock()
+		m.reapPager(v.ID)
 	}
 }
