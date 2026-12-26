@@ -382,8 +382,9 @@ jobs:
           sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
           bench/boatbench/stack.sh up "$OUT"
           rc=0
-          (set -a; . "$BENCH_WORK/env"; set +a
-           sudo -E env PATH="$PATH" python3 -B bench/boatbench/pagerab.py --pairs "$PAIRS" --out results/pagerab --profile) \
+          (set -a; . "$BENCH_WORK/env"; set +a  # sudo keeps no environment here: pass it
+           sudo env PATH="$PATH" BOAT_URL="$BOAT_URL" BOAT_KEY="$BOAT_KEY" BENCH_STATE="$BENCH_STATE" \
+             python3 -B bench/boatbench/pagerab.py --pairs "$PAIRS" --out results/pagerab --profile) \
             | tee results/pagerab/pagerab.txt || rc=$?
           sudo cp "$BENCH_WORK/boatd.log" results/pagerab/boatd.log || true
           sudo chown -R "$(id -u):$(id -g)" results
@@ -440,7 +441,7 @@ jobs:
   report:
     name: report
     needs: [unit, pandaos, boatdev]
-    if: ${{ always() && needs.unit.result == 'success' && inputs.sides != 'ab' && inputs.sides != 'mem' }}
+    if: ${{ always() && needs.unit.result == 'success' && inputs.sides != 'ab' && inputs.sides != 'mem' && inputs.sides != 'pager' }}
     permissions:
       contents: read
     runs-on: ubuntu-latest
