@@ -3,8 +3,8 @@
 
   sudo BOATD_CONFIG=... BENCH_STATE=... pagerdisk.py [--image head] [--pairs 8] [--out FILE] [--perf]
 
-Each VM is stopped and started twice, then writes 4 KiB blocks at random to a written 2 GiB file. VMs take
-turns with and without the pager: without /dev/userfaultfd boatd maps the file. Beside the IOPS it reports
+Each VM is restored from the warm template (warmPool), then writes 4 KiB blocks at random to a written 2 GiB file.
+VMs take turns with and without the pager: without /dev/userfaultfd boatd maps the file. Beside the IOPS it reports
 the CPU seconds of the VMM's threads and of the pager, and how often the pager was woken.
 --perf profiles the whole host during one more VM of each kind.
 """
@@ -15,6 +15,7 @@ import os
 import statistics
 import subprocess
 import sys
+import time
 
 from boatd import from_env
 
@@ -77,20 +78,17 @@ def usage(pid):
 
 
 def sample(bd, paged, image, seconds, perf=None):
-    vm = bd.create(image, "pagerdisk", size="default")["id"]
+    if not paged:
+        os.rename(DEV, OFF)
+    try:
+        vm = bd.create(image, "pagerdisk", size="default")["id"]
+    finally:
+        if not paged:
+            os.rename(OFF, DEV)
     d = "%s/vms/%s/" % (os.environ["BENCH_STATE"], vm)
     try:
         subprocess.run(["curl", "-fsS", "--unix-socket", bd.sock, "-X", "PUT", "--data-binary", "@" + WRITER_BIN,
                         "http://boatd/v1/vms/%s/files?path=/root/w&mode=755" % vm], check=True, stdout=subprocess.DEVNULL)
-        if not paged:
-            os.rename(DEV, OFF)
-        try:
-            for _ in range(2):
-                bd.call("POST", "/v1/vms/%s/stop" % vm, {})
-                bd.call("POST", "/v1/vms/%s/start" % vm, {})
-        finally:
-            if not paged:
-                os.rename(OFF, DEV)
         pids = {"vmm": int(read(d + "firecracker/%s/root/firecracker.pid" % vm))}
         if os.path.exists(d + "pager.pid"):
             pids["pager"] = int(read(d + "pager.pid"))
@@ -123,6 +121,13 @@ def main():
     a = ap.parse_args()
     subprocess.run(["gcc", "-O2", "-static", "-x", "c", "-", "-o", WRITER_BIN], input=WRITER, text=True, check=True)
     bd, rows = from_env(), []
+    bd.delete(bd.create(a.image, "first", size="default")["id"])  # has boatd build the template
+    for _ in range(120):
+        if "warm %s@default: built" % a.image in read(bd.log):
+            break
+        time.sleep(1)
+    else:
+        sys.exit("no warm template")
     for i in range(a.pairs):
         for paged in (i % 2 == 0, i % 2 == 1):
             rows.append(sample(bd, paged, a.image, a.seconds))

@@ -115,7 +115,7 @@ jobs:
     strategy: # two machines: the ratio depends on the CPU
       fail-fast: false
       matrix:
-        runner: [1, 2]
+        runner: ${{ fromJSON(inputs.pager_disk && '[1,2,3,4,5,6]' || '[1,2]') }}
     needs: guest
     permissions:
       contents: read
@@ -159,6 +159,9 @@ jobs:
           go-version-file: components/boat/boatd/go.mod
           cache: false
       - name: boatd up, both images in
+        env:
+          BOATBENCH_PRESET: ${{ inputs.pager_disk && 'trusted-warm' || 'trusted' }}
+          BOATBENCH_BOATD_OPTIONS: '{"warmSpares": 0}'
         run: |
           bench/boatbench/stack.sh up /mnt/head
           sudo bench/kernel/install-images.sh "$BENCH_STATE" base=/mnt/base head=/mnt/head
@@ -175,10 +178,11 @@ jobs:
           . "$BENCH_WORK/env"
           sudo apt-get update -qq; sudo apt-get install -y -qq "linux-tools-$(uname -r)" >/dev/null || true
           sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
-          mkdir -p out/boot; set -o pipefail
+          mkdir -p out/boot; set -o pipefail; lscpu >out/boot/host.txt
           sudo BOATD_CONFIG="$BOATD_CONFIG" BENCH_STATE="$BENCH_STATE" python3 -B bench/kernel/pagerdisk.py --perf --out out/boot/pagerdisk.json | tee out/boot/pagerdisk.txt
           grep '^pagerdisk:' out/boot/pagerdisk.txt >>"$GITHUB_STEP_SUMMARY"
       - name: Cold create A/B, boot timelines
+        if: ${{ !inputs.pager_disk }}
         env:
           SAMPLES: ${{ inputs.samples || 20 }}
         run: |
@@ -188,12 +192,12 @@ jobs:
           lscpu >out/boot/host.txt; uname -a >>out/boot/host.txt; free -m >>out/boot/host.txt
           cat out/boot/report.md >>"$GITHUB_STEP_SUMMARY"
       - name: First exec after create, restore, fork and fresh boot finds a guest that is up
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.pager_disk
         run: |
           . "$BENCH_WORK/env"
           python3 bench/kernel/ready.py --image head --out out/boot/ready.json
       - name: Firecracker killed at every moment of a resume loses no guest data
-        if: success() || failure()
+        if: (success() || failure()) && !inputs.pager_disk
         run: |
           . "$BENCH_WORK/env"
           sudo BOATD_CONFIG="$BOATD_CONFIG" BENCH_STATE="$BENCH_STATE" python3 -B bench/kernel/resume_death.py --image head --out out/boot/resume-death.json |
