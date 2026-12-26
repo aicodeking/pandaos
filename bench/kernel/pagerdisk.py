@@ -16,12 +16,47 @@ import statistics
 import subprocess
 import sys
 
-sys.path.insert(1, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "boatbench"))
-from boatd import from_env  # noqa: E402
-from workloads import FIO_INSTALL  # noqa: E402
+from boatd import from_env
 
 DEV, OFF = "/dev/userfaultfd", "/dev/userfaultfd.off"
-FIO = "fio --name=b --filename=/root/f --size=2G --direct=1 --ioengine=libaio --iodepth=32 --output-format=json "
+WRITER_BIN = "/tmp/pagerdisk-writer"
+# fio's randwrite with libaio, direct=1, bs=4k, iodepth=32: these guests have no network to install it from.
+WRITER = r"""
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <linux/aio_abi.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+#define DEPTH 32
+static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+int main(int c, char **v) {
+  long blocks = 2L << 30 >> 12, done = 0; int fd = open("/root/f", O_RDWR | O_DIRECT | O_CREAT, 0600);
+  aio_context_t ctx = 0; struct iocb cb[DEPTH] = {0}, *p; struct io_event ev[DEPTH]; char *buf;
+  if (fd < 0 || c < 2 || posix_memalign((void **)&buf, 1 << 20, 1 << 20) || syscall(SYS_io_setup, DEPTH, &ctx)) return 1;
+  for (int i = 0; i < 1 << 20; i++) buf[i] = rand();
+  if (!atoi(v[1])) { // 0 seconds: only write the file
+    for (long o = 0; o < 2L << 30; o += 1 << 20) if (pwrite(fd, buf, 1 << 20, o) != 1 << 20) return 2;
+    return fsync(fd);
+  }
+  double end = now() + atoi(v[1]), start = now(); int n = DEPTH;
+  for (int i = 0; i < DEPTH; i++) ev[i].data = i;
+  while (now() < end) {
+    for (int k = 0; k < n; k++) {
+      int i = ev[k].data; p = &cb[i];
+      *p = (struct iocb){.aio_data = i, .aio_lio_opcode = IOCB_CMD_PWRITE, .aio_fildes = fd, .aio_buf = (long)(buf + i * 4096), .aio_nbytes = 4096, .aio_offset = (random() % blocks) << 12};
+      if (syscall(SYS_io_submit, ctx, 1, &p) != 1) return 3;
+    }
+    n = syscall(SYS_io_getevents, ctx, 1, DEPTH, ev, 0);
+    if (n < 1) return 4;
+    for (int k = 0; k < n; k++) if (ev[k].res != 4096) return 5;
+    done += n;
+  }
+  printf("iops %.0f\n", done / (now() - start)); return 0;
+}
+"""
 TICK = os.sysconf("SC_CLK_TCK")
 
 
@@ -45,7 +80,8 @@ def sample(bd, paged, image, seconds, perf=None):
     vm = bd.create(image, "pagerdisk", size="default")["id"]
     d = "%s/vms/%s/" % (os.environ["BENCH_STATE"], vm)
     try:
-        bd.exec(vm, ["sh", "-c", FIO_INSTALL], timeout=400)
+        subprocess.run(["curl", "-fsS", "--unix-socket", bd.sock, "-X", "PUT", "--data-binary", "@" + WRITER_BIN,
+                        "http://boatd/v1/vms/%s/files?path=/root/w&mode=755" % vm], check=True, stdout=subprocess.DEVNULL)
         if not paged:
             os.rename(DEV, OFF)
         try:
@@ -59,13 +95,13 @@ def sample(bd, paged, image, seconds, perf=None):
         if os.path.exists(d + "pager.pid"):
             pids["pager"] = int(read(d + "pager.pid"))
         assert ("pager" in pids) == paged, pids
-        bd.exec(vm, ["sh", "-c", FIO + "--rw=write --bs=1M >/dev/null"], user="root")
+        bd.exec(vm, ["/root/w", "0"], user="root")
         before = {k: usage(p) for k, p in pids.items()}
         prof = perf and subprocess.Popen(["perf", "record", "-q", "-a", "-g", "-F", "199", "-o", perf, "sleep", str(seconds - 4)])
-        out = bd.exec(vm, ["sh", "-c", FIO + "--rw=randwrite --bs=4k --time_based --runtime=%d" % seconds], user="root")
+        out = bd.exec(vm, ["/root/w", str(seconds)], user="root")
         if prof:
             prof.wait()
-        row = {"paged": paged, "iops": round(json.loads(out[out.index("{"):])["jobs"][0]["write"]["iops"])}
+        row = {"paged": paged, "iops": int(out.split()[1])}
         for k, p in pids.items():
             cpu, reads = usage(p)
             for name, s in cpu.items():
@@ -85,6 +121,7 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--perf", action="store_true")
     a = ap.parse_args()
+    subprocess.run(["gcc", "-O2", "-static", "-x", "c", "-", "-o", WRITER_BIN], input=WRITER, text=True, check=True)
     bd, rows = from_env(), []
     for i in range(a.pairs):
         for paged in (i % 2 == 0, i % 2 == 1):
