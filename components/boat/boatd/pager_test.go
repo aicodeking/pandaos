@@ -135,7 +135,8 @@ func TestSuspendedByAnOlderBoatd(t *testing.T) {
 }
 
 // A pager that dies before the guest answered takes its VMM with it. That guest did
-// nothing yet, so the memory is loaded once more, by a new VMM with a new pager.
+// nothing yet, so the memory is loaded once more, by a new VMM from the memory file: the
+// pager may die again (resume_backend_test.go).
 func TestPagerThatDiesDuringTheLoad(t *testing.T) {
 	m, h, id := stoppedVM(t, nil)
 	h.nextLoads(func(f *fakeFC) {
@@ -146,8 +147,11 @@ func TestPagerThatDiesDuringTheLoad(t *testing.T) {
 	if err != nil || !v.AgentReady || v.Error != "" {
 		t.Fatalf("start: %+v %v", v, err)
 	}
-	if loads, boots := h.loads(id); loads != 2 || boots != 1 || len(h.pagerRuns) != 2 {
+	if loads, boots := h.loads(id); loads != 2 || boots != 1 || len(h.pagerRuns) != 1 {
 		t.Fatalf("%d loads, %d boots, %d pagers", loads, boots, len(h.pagerRuns))
+	}
+	if !h.fcOf(t, m, id).called("backend File") {
+		t.Fatal("the second load used a pager")
 	}
 	keepsData(t, m, id)
 	noLeaks(t, m, h)

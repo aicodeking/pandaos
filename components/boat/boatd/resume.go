@@ -54,6 +54,8 @@ var untouched = syscall.NsecToTimeval(time.Unix(1, 0).UnixNano())
 type trial struct {
 	heard atomic.Bool     // somebody completed a connection to the guest agent
 	sent  bool            // the VMM was told to load
+	file  bool            // load from the memory file, without a pager
+	paged bool            // the load went through a pager
 	over  bool            // the guest answered, or lives on without an agent
 	done  <-chan struct{} // of its VMM; nil: none started
 	mark  chan error      // loadMark is written
@@ -181,11 +183,16 @@ func (e *resumeErr) Error() string {
 func (e *resumeErr) Unwrap() error { return e.err }
 
 // bringUp boots or restores v and does a guest's first steps. The caller holds v's lock.
+//
+// A restore that failed without a trace is tried once more, from the memory file: after a
+// paged one the pager may be what failed (a refusal included: Firecracker could not reach
+// it), and a file load has nothing else to change. A refused file load is returned as it is.
 func (m *Manager) bringUp(ctx context.Context, v VM, env map[string]string, restore, syncNet bool) (VM, error) {
 	for try := 1; ; try++ {
 		var t *trial
 		if restore {
 			t = m.newTrial(v)
+			t.file = try > 1
 		}
 		nv, err := m.bootAndPublish(ctx, v, t, syncNet)
 		if err == nil {
@@ -195,18 +202,19 @@ func (m *Manager) bringUp(ctx context.Context, v VM, env map[string]string, rest
 			return nv, err
 		}
 		died, trace := m.endFailed(v, t)
-		var refused *fcRefused
-		if errors.As(err, &refused) && trace == nil {
-			return nv, err // the VMM said no: another try gets the same answer
-		}
 		if trace != nil {
-			m.setAside(v.ID)
+			m.setAside(v.ID) // if it fails, the load mark stays: see putAside
 			return nv, &resumeErr{false, fmt.Errorf("%w (%w)", err, trace)}
 		}
-		if !died || try == loadTries || ctx.Err() != nil {
+		var refused *fcRefused
+		isRefused := errors.As(err, &refused)
+		if !(died || isRefused && t.paged) || try == loadTries || ctx.Err() != nil {
+			if isRefused {
+				return nv, err // the VMM said no to the file: another try gets the same answer
+			}
 			return nv, &resumeErr{true, err}
 		}
-		log.Printf("%s: the VMM died before its guest answered or did anything, loading once more: %v", v.ID, err)
+		log.Printf("%s: the VMM failed before its guest answered or did anything (paged: %t), loading once more from the file: %v", v.ID, t.paged, err)
 	}
 }
 
@@ -303,25 +311,41 @@ func parseTapFrames(out []byte) (uint64, error) {
 // setAside moves memory that may have run out of the way of every later restore, fork and
 // snapshot. false: there is none.
 func (m *Manager) setAside(id string) bool {
+	ok, _ := m.putAside(id)
+	return ok
+}
+
+// putAside is setAside with its error. If the move fails, the pair is put back together in
+// the VM's root and the load mark names it: no start loads it then (mayHaveRun), and a start
+// that cannot set it aside fails rather than cold boot, which would delete it.
+func (m *Manager) putAside(id string) (bool, error) {
 	root, kept := m.root(id), filepath.Join(m.vmDir(id), keptDir)
 	if !exists(filepath.Join(root, vmstate)) || !exists(filepath.Join(root, memFile)) {
-		return false
+		return false, nil
+	}
+	rename := m.rename
+	if rename == nil {
+		rename = os.Rename
 	}
 	err := os.RemoveAll(kept)
 	if err == nil {
 		err = os.Mkdir(kept, 0o700)
 	}
-	for _, f := range []string{vmstate, memFile} { // vmstate first: the pair is only a snapshot while both exist
+	if err == nil { // vmstate first: the pair is only a snapshot while both exist
+		err = rename(filepath.Join(root, vmstate), filepath.Join(kept, vmstate))
 		if err == nil {
-			err = os.Rename(filepath.Join(root, f), filepath.Join(kept, f))
+			if err = rename(filepath.Join(root, memFile), filepath.Join(kept, memFile)); err != nil {
+				err = errors.Join(err, rename(filepath.Join(kept, vmstate), filepath.Join(root, vmstate)))
+			}
 		}
 	}
 	if err != nil {
-		log.Printf("%s: set memory aside: %v", id, err)
-	} else {
-		log.Printf("%s: this memory may have run and is not loaded again: kept in %s", id, kept)
+		err = errors.Join(err, m.writeLoadMark(id, true))
+		log.Printf("%s: set memory aside: %v (it stays in place, marked as loaded)", id, err)
+		return true, fmt.Errorf("setting its memory aside: %w", err)
 	}
-	return true
+	log.Printf("%s: this memory is not loaded again: kept in %s", id, kept)
+	return true, nil
 }
 
 // dropKept forgets memory that was set aside.

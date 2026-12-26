@@ -114,7 +114,7 @@ Notes:
   - With a snapshot: boatd restores it (load + resume), deletes `vmstate` once the guest agent has answered (`mem` stays as the backing file), and resets the guest clock with `set_clock` (falling back to `exec date -s @now` as root on older agents).
   - Without a snapshot: cold boot.
   - `fresh_boot:true` on a stopped VM discards its stop snapshot (`vmstate` and `mem` are deleted, `has_snapshot` becomes false) and cold boots from the disk, never restoring the old memory. boat-api sends it on a start without a secret environment after a run that had secrets, so the old guest RAM cannot reach the new run. On a VM that is not `stopped` or in `error` (for example `running`) it is refused with 409 and the VM is left unchanged.
-  - If Firecracker refuses the snapshot (it answers with an error): cold boot, and the snapshot is deleted.
+  - If Firecracker refuses the snapshot (it answers with an error): a paged load is tried once more from the memory file; if Firecracker refuses that too, cold boot, and the memory moves to the VM's `kept/` dir instead of being deleted (see [A resume that dies](#a-resume-that-dies)). With `hugePages` the start fails and the memory stays.
   - If the restore fails in any other way before the guest agent has answered (Firecracker exits right after the load, say): see [A resume that dies](#a-resume-that-dies). The start then answers 500 with the reason, and the VM is `stopped` again with the same text in `error`.
 - **fork**
   - Running parent: boatd pauses it, snapshots it, reflink-copies disk + mem + vmstate into the new VM, then resumes the parent. The pause lasts as long as writing the dirty pages and reflinking the disk.
@@ -328,7 +328,7 @@ runDir/routes.json
 
 ### A resume that dies
 
-Firecracker can exit right after it loaded a snapshot, for example with `KVM_EXIT_FAIL_ENTRY` under nested virtualization. This applies to every restore: start, fork, create from a snapshot or a warm template. boatd loads the same memory a second time, once, only if the VMM exited on its own and the dead run did nothing that anyone could have seen. It checks after the VMM is gone:
+Firecracker can exit right after it loaded a snapshot, for example with `KVM_EXIT_FAIL_ENTRY` under nested virtualization. This applies to every restore: start, fork, create from a snapshot or a warm template. boatd loads the same memory a second time, once, only if the VMM exited on its own (or refused a paged load) and the dead run did nothing that anyone could have seen. The second load always maps the memory file, without a pager, since the pager may be what failed. It checks after the VMM is gone:
 
 | Must hold | How it is known |
 |---|---|
@@ -338,6 +338,8 @@ Firecracker can exit right after it loaded a snapshot, for example with `KVM_EXI
 
 - **The second try fails too** (or there was none because the client went away, or the VMM never started): the memory stays where it is, `has_snapshot` stays true, and the next start tries again.
 - **One of the three does not hold, or cannot be read:** no second load, ever. `vmstate` and `mem` move to `kept/` in the VM's dir, `has_snapshot` is false, and the next start boots from the disk. `kept/` goes with the next memory save, a `fresh_boot` or the VM's deletion. It is there for an operator; no API reads it.
+- **Firecracker refuses to load the memory from the file** (a start): the memory moves to `kept/` as above and the VM boots from its disk. With `hugePages` Firecracker cannot load a memory file at all, so there the start fails instead and the memory stays in place.
+- **Moving the memory to `kept/` fails:** it stays in place, and the `loaded` mark (below) names it, so no start loads it. A start then fails rather than boot from the disk, which would delete it.
 - **boatd dies between the load and the answer:** before each load boatd writes the file `loaded`, which names that `vmstate`. The next boatd finds it and never loads that memory again: a VMM that still lives and was `running` is adopted, else the memory moves to `kept/`. For a start the file is fsynced before the load, so the same holds after a host crash.
 - A new VM (create, fork) carries `need_identity:true` until `set_identity` has succeeded once. A later start of one that failed to come up sends it then, so a fork never runs on with its parent's SSH host keys.
 

@@ -93,6 +93,7 @@ type Manager struct {
 	removeFile  func(path string) error                          // removes a discarded memory file; nil = os.Remove. A test hook
 	prefetchFn  func(*os.File, []pageRange)                      // reads a working set ahead; nil = readAhead. A test hook
 	freezeGate  func(parentID string)                            // runs just before a fork freezes its parent, under the parent lock. A test hook
+	rename      func(from, to string) error                      // setAside's; nil = os.Rename. A test hook
 
 	opsIn      opGauge               // operations in progress (optiming.go)
 	memClones  map[string]chan error // cloneAhead, per VM (under mu)

@@ -343,18 +343,21 @@ func TestForkThatDiesBeforeTheAnswer(t *testing.T) {
 	}
 }
 
-// Firecracker's refusal is an answer: no retry, and the start boots from the disk as before.
+// Firecracker's refusal of the memory file is an answer: no retry. The start boots from the
+// disk as before, and the memory is set aside, not deleted. (A refused paged load is retried
+// from the file: resume_backend_test.go.)
 func TestRefusedLoadIsNotRetried(t *testing.T) {
-	m, h, id := stoppedVM(t, nil)
-	h.nextLoads(func(f *fakeFC) { // startAgent then fails: the socket's path is taken
-		os.WriteFile(filepath.Join(f.root, vsockUDS), nil, 0o600)
-	})
+	m, h, id := stoppedVM(t, func(c *Config) { c.UffdRestore = false })
+	h.nextLoads(takeAgentSock) // startAgent then fails: the socket's path is taken
 	v, err := m.Start(context.Background(), id, nil)
 	if err != nil || !v.AgentReady {
 		t.Fatalf("start: %+v %v", v, err)
 	}
 	if loads, boots := h.loads(id); loads != 1 || boots != 2 {
 		t.Fatalf("%d loads, %d boots", loads, boots)
+	}
+	if hasMemory(m, id) || !isKept(m, id) {
+		t.Fatal("the refused memory was deleted, not set aside")
 	}
 }
 

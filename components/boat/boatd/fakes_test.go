@@ -51,6 +51,7 @@ type fakeHost struct {
 	execKilled  map[string]bool // execs (by argv[0]) the agent reports timed out and killed
 	frames      uint64          // what every tap has counted
 	dieAfter    []func(*fakeFC) // run by the next loads just before they answer
+	onUffd      func(*fakeFC) bool // run by every paged load first; true: Firecracker refuses it
 	sockDelay   time.Duration   // the API socket appears this long after the start (a stalled fs)
 }
 
@@ -423,6 +424,13 @@ func (f *fakeFC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.record("backend " + mb["backend_type"].(string))
+		f.h.mu.Lock()
+		onUffd := f.h.onUffd
+		f.h.mu.Unlock()
+		if mb["backend_type"] == "Uffd" && onUffd != nil && onUffd(f) {
+			fault(w, "Load snapshot error: Failed to restore from snapshot: Uffd handshake failed")
+			return
+		}
 		ov, _ := body["network_overrides"].([]any)
 		if len(ov) == 1 {
 			f.mu.Lock()

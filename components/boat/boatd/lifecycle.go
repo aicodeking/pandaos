@@ -365,7 +365,10 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, tr *trial, syncBefore 
 		return v, err
 	}
 	go m.watch(v.ID, pid, done)
-	paged := restore && m.startPager(v, root, uid, gid, pid)
+	paged := restore && !tr.file && m.startPager(v, root, uid, gid, pid)
+	if restore {
+		tr.paged = paged
+	}
 	// Bounded like the guest agent, not by a few seconds: binding the socket is an inode
 	// create in the state dir, which a btrfs commit with GiBs in writeback (a snapshot
 	// just dumped) stalls for longer than that. A dead firecracker still fails at once.
@@ -663,22 +666,35 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 	}
 	restore := !freshBoot && exists(filepath.Join(root, vmstate)) && exists(filepath.Join(root, memFile))
 	if restore && m.mayHaveRun(id) {
-		m.setAside(id)
+		if _, err := m.putAside(id); err != nil { // a cold boot would delete it
+			return m.failUp(id, &resumeErr{false, err}, Stopped, true)
+		}
 		restore = false
 	}
 	defer m.bootIO()()
 	nv, err := m.bringUp(ctx, v, env, restore, true)
 	var refused *fcRefused
 	if restore && errors.As(err, &refused) {
-		log.Printf("%s: restore refused, cold booting: %v", id, err)
-		if err = m.removeMemory(root); err == nil {
-			nv, err = m.bringUp(ctx, v, env, false, true)
-		}
+		nv, err = m.bootRefused(ctx, v, env, err)
 	}
 	if err != nil {
 		return m.failUp(id, err, Stopped, true)
 	}
 	return nv, nil
+}
+
+// bootRefused cold boots v, whose memory Firecracker refused. The memory goes to kept/, not
+// away: the guest never ran from it. With hugePages Firecracker can load memory only through
+// a pager, which boatd does not use there, so the start fails and the memory stays in place.
+func (m *Manager) bootRefused(ctx context.Context, v VM, env map[string]string, err error) (VM, error) {
+	if m.cfg.HugePages {
+		return VM{}, &resumeErr{true, err}
+	}
+	log.Printf("%s: restore refused, cold booting: %v", v.ID, err)
+	if _, aerr := m.putAside(v.ID); aerr != nil {
+		return VM{}, &resumeErr{false, fmt.Errorf("%w; %w", err, aerr)}
+	}
+	return m.bringUp(ctx, v, env, false, true)
 }
 
 // Fork clones a running (paused for the snapshot) or stopped VM. labels nil:
