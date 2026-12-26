@@ -1,0 +1,213 @@
+{
+ "driver": "pandaos",
+ "run_id": "40412d",
+ "size": "default",
+ "started": "2026-12-26T12:33:33Z",
+ "host": {
+  "desc": "-",
+  "warm_pool": 1,
+  "admitted_vms": 12
+ },
+ "boatd_options": "{\"cgroupParent\":\"boat-bench\",\"reflink\":\"always\",\"bootTimeoutS\":120,\"defaultImage\":\"slim\",\"memOvercommit\":8,\"cpuOvercommit\":12,\"hostHttpsPort\":8443,\"hostHttpsAddrs\":[\"10.200.0.1\"],\"defaultTeam\":{\"maxVMs\":16},\"warmPool\":true,\"warmSpares\":0,\"uffdRestore\":false}",
+ "preset": "trusted-warm",
+ "fc_cache_type": "Unsafe",
+ "run_url": "https://github.com/aicodeking/pandaos/actions/runs/51946918059",
+ "source_commit": "cc1fb34c341d648e0132374313d60c06af269b3a",
+ "client": {
+  "cpu_model": "AMD EPYC 9V45 96-Core Processor x4",
+  "os": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+  "egress": "IAD US"
+ },
+ "parts": "r",
+ "repeats": [
+  {
+   "index": 0,
+   "metrics": {
+    "create_ready_s": 1.3250061780000806,
+    "rand_write_iops": 30805,
+    "rand_read_iops": 164419
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 7965,
+    "disk_gib": 50.7,
+    "cpu_model": "AMD EPYC",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "IAD",
+    "egress_country": "US"
+   }
+  },
+  {
+   "index": 1,
+   "metrics": {
+    "create_ready_s": 1.3806987159999835,
+    "rand_write_iops": 37142,
+    "rand_read_iops": 63681
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 7965,
+    "disk_gib": 50.7,
+    "cpu_model": "AMD EPYC",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "IAD",
+    "egress_country": "US"
+   }
+  },
+  {
+   "index": 2,
+   "metrics": {
+    "create_ready_s": 1.4173511779999899,
+    "rand_write_iops": 40635,
+    "rand_read_iops": 153492
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 7965,
+    "disk_gib": 50.7,
+    "cpu_model": "AMD EPYC",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "IAD",
+    "egress_country": "US"
+   }
+  },
+  {
+   "index": 3,
+   "metrics": {
+    "create_ready_s": 1.4185658950000288,
+    "rand_write_iops": 37229,
+    "rand_read_iops": 126478
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 7965,
+    "disk_gib": 50.7,
+    "cpu_model": "AMD EPYC",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "IAD",
+    "egress_country": "US"
+   }
+  },
+  {
+   "index": 4,
+   "metrics": {
+    "create_ready_s": 1.3657219530000475,
+    "rand_write_iops": 38500,
+    "rand_read_iops": 160836
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 7965,
+    "disk_gib": 50.7,
+    "cpu_model": "AMD EPYC",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "IAD",
+    "egress_country": "US"
+   }
+  },
+  {
+   "index": 5,
+   "metrics": {
+    "create_ready_s": 1.4107081170000129,
+    "rand_write_iops": 44156,
+    "rand_read_iops": 106310
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 7965,
+    "disk_gib": 50.7,
+    "cpu_model": "AMD EPYC",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "IAD",
+    "egress_country": "US"
+   }
+  },
+  {
+   "index": 6,
+   "metrics": {
+    "create_ready_s": 1.4200672380000015,
+    "rand_write_iops": 32478,
+    "rand_read_iops": 157711
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 7965,
+    "disk_gib": 50.7,
+    "cpu_model": "AMD EPYC",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "IAD",
+    "egress_country": "US"
+   }
+  }
+ ]
+}

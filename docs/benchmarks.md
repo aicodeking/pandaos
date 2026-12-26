@@ -67,6 +67,91 @@ adds closure size but no idle RAM: it is idle (no process) until signed in or st
 The tests fail when a metric goes over its budget in `tests/budgets.json`. The budgets are
 deliberately loose for now.
 
+## Boat VMs: speed against the previous main
+
+What the boat speed work changed, measured on 2026-12-26: `main` (`adfb2ee`) against the speed branch
+(`cc1fb34`), both with their shipped defaults and their own guest image. The two take turns on one
+GitHub KVM runner (4 vCPU, 16 GB): 3 rounds of 7 fresh VMs per side, so n = 21. Times are medians in
+seconds until a command runs in the VM, with `[min-max]`; the speedup has its 95% confidence interval.
+Our target was 2x for create, fork and resume. Raw data, p95 and all other metrics:
+[`speed-2026-12-26`](../bench/boatbench/results/speed-2026-12-26/).
+
+**Trusted, defaults** (`warmPool` and `uffdRestore` on, `warmSpares` 0; AMD EPYC 7763,
+[run 51929691901](https://github.com/AICodeKing/pandaos/actions/runs/51929691901)):
+
+| | before | after | speedup |
+|---|---|---|---|
+| Create | 1.712 [1.590-1.772] | 0.621 [0.534-0.688] | 2.76x [2.69-2.90] |
+| Fork | 2.866 [2.686-2.967] | 1.318 [1.167-1.400] | 2.18x [2.09-2.29] |
+| Resume | 1.546 [1.378-1.639] | 0.485 [0.420-0.513] | 3.19x [3.05-3.41] |
+| Create from a snapshot | 2.078 [1.945-2.247] | 0.735 [0.677-0.851] | 2.83x [2.79-2.93] |
+| Take a snapshot | 2.215 [1.962-2.307] | 2.019 [1.910-2.062] | 1.10x [1.01-1.12] |
+| Exec round trip p50, ms | 7.15 [6.32-7.72] | 6.71 [5.56-9.66] | 1.07x [0.96-1.14] |
+| Exec round trip p95, ms | 10.82 [9.02-17.54] | 12.08 [10.23-14.76] | 0.90x [0.84-1.00] |
+
+**Untrusted, defaults** (every create is a cold boot; the `default` size set to 2 vCPU / 4 GiB so that
+the runner admits a fork; Intel Xeon 6975P-C,
+[run 51929752195](https://github.com/AICodeKing/pandaos/actions/runs/51929752195)):
+
+| | before | after | speedup |
+|---|---|---|---|
+| Create (cold) | 1.796 [1.686-9.743] | 1.342 [1.213-13.397] | 1.34x [1.29-1.37] |
+| Fork | 1.851 [1.055-3.444] | 1.004 [0.728-1.862] | 1.84x [1.36-2.32] |
+| Resume | 0.998 [0.648-1.561] | 0.397 [0.359-0.582] | 2.52x [1.55-3.07] |
+| Create from a snapshot | 0.636 [0.457-0.697] | 0.773 [0.706-0.826] | **0.82x** [0.80-0.84] |
+| Take a snapshot | 4.147 [3.494-7.073] | 3.971 [3.064-10.112] | 1.04x [0.96-1.18] |
+| Exec round trip p50, ms | 3.59 [3.28-4.34] | 4.23 [3.47-5.06] | **0.85x** [0.78-0.92] |
+| Exec round trip p95, ms | 6.09 [5.19-11.85] | 6.51 [5.48-15.09] | 0.94x [0.87-1.00] |
+
+A trusted cold create (`warmPool` off, AMD EPYC 9V74, the same trusted run) went from 2.056 to 1.526 s,
+1.35x [1.33-1.38]. With the opt-in `warmSpares = 1` a create took 0.191 s instead of 1.597 s
+([run 51890656520](https://github.com/AICodeKing/pandaos/actions/runs/51890656520), AMD EPYC 9V45, commit `d2c2906`).
+
+**Disk.** A 512 MiB direct-I/O write and read in the guest did not get slower: 1.04x and 1.00x (trusted),
+1.23x and 1.49x (`warmPool` off), 1.05x and 1.13x (untrusted), in the three runs above. Random 4 KiB I/O
+(fio, direct, queue depth 32, vCPUs not pinned) ran in separate jobs, one per row, with the same commits:
+
+| Case | Runner | n | random write, IOPS | random read, IOPS |
+|---|---|---|---|---|
+| Trusted, defaults ([51936287290](https://github.com/AICodeKing/pandaos/actions/runs/51936287290)) | AMD EPYC 9V45 | 21 | 36,523 → 25,333, **0.69x** [0.58-0.86] | 129,075 → 109,790, 0.85x [0.71-1.22] |
+| Trusted, defaults ([51959967445](https://github.com/AICodeKing/pandaos/actions/runs/51959967445)) | Intel Xeon 6975P-C | 24 | 35,102 → 28,917, **0.82x** [0.79-0.86] | 78,095 → 76,661, 0.98x [0.93-1.04] |
+| Trusted, `uffdRestore` off ([51946918059](https://github.com/AICodeKing/pandaos/actions/runs/51946918059)) | AMD EPYC 9V45 | 21 | 37,229 → 39,748, 1.07x [0.96-1.22] | 142,773 → 151,176, 1.06x [0.41-1.19] |
+| Trusted, `warmPool` and `uffdRestore` off (same run) | AMD EPYC 7763 | 21 | 32,885 → 33,070, 1.01x [0.97-1.03] | 36,911 → 41,686, 1.13x [0.90-1.54] |
+| Untrusted, cold boots, no pager (same run) | Intel Xeon 8370C | 21 | 51,179 → 50,344, 0.98x [0.87-1.05] | 67,024 → 67,758, 1.01x [0.93-1.07] |
+
+The 0.85x random write seen once before is real, and `uffdRestore` causes it: a VM whose memory the pager
+copies in writes 4 KiB blocks at random 0.69-0.82x as fast as on `main`; with the option off it is as fast.
+In the second run the head samples split in two: 9 of 24 near base (33-35k IOPS), the rest at 26-30k.
+A paired test on one boatd that alternates VMs with and without the pager
+([kernel-bench 51959961488](https://github.com/AICodeKing/pandaos/actions/runs/51959961488), 6 runners,
+60 VMs per side, its own writer at about 14k IOPS) shows only 0.97x (blocks of four, interquartile range
+0.91-1.02). We have not found why the full benchmark loses more. The main suspect, not proven: the pages
+that the pager write-protects to keep stops small cost one extra fault on their first write.
+
+**Idle RAM per VM** after 60 s without a request: the VM cgroup's anonymous memory plus its pager, median in MiB.
+
+| | before | after |
+|---|---|---|
+| Trusted, created (n = 12) | 50 [49-51] | 200 [196-202] |
+| Trusted, resumed (n = 12) | 31 [30-31] | 129 [128-136] |
+| Trusted with `warmPool` off, created (n = 12) | 518 [515-520] | 433 [429-436] |
+| Trusted with `warmPool` off, resumed (n = 12) | 23 [19-30] | 257 [143-260] |
+| Untrusted, created (n = 6) | 435 [432-436] | 358 [356-358] |
+| Untrusted, resumed (n = 6) | 23 [19-24] | 187 [186-189] |
+
+### What we missed
+
+- **Cold creates are 1.34-1.35x faster, not 2x.** About one in ten took 9-14 s before and after.
+- **Fork is 1.84x with untrusted tenants** and with `warmPool` off, not 2x.
+- **Idle RAM grew far more than our 5% limit** for every VM that was restored from memory. This comes from `uffdRestore` and is an [accepted exception](boat.md#speed-and-ram).
+- **Create from a snapshot was slower in the untrusted run (0.82x).** The source VM had cold-booted, so nothing had recorded which memory it needs, and the new VM fetched about 7,000 groups of pages one by one. The same case was 1.09x and 1.55x faster on two AMD runners.
+- **Exec round trips did not improve reliably.** The p50 ranged from 0.85x to 1.11x over our runs, the p95 from 0.90x to 1.06x.
+- **Random 4 KiB disk writes are slower with `uffdRestore` on:** 0.69x and 0.82x in two trusted runs, cause not isolated (see Disk above). Random reads, sequential I/O and VMs that cold-boot are unchanged.
+- **A stop after a resume can write more:** 393 MiB instead of 248 MiB after the guest read 2 GiB and wrote 200 MiB (boat-e2e).
+
+The speedup depends on the runner's CPU, so compare before and after within a run and never across runs.
+None of this was measured on a dedicated server.
+
 ## Idle RAM: two metrics
 
 Both are read from `/proc/meminfo` after `multi-user.target` and a **30 s settle**. The headless test

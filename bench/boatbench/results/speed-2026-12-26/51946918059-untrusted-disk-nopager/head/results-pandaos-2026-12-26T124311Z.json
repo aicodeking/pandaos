@@ -1,0 +1,213 @@
+{
+ "driver": "pandaos",
+ "run_id": "68ff03",
+ "size": "default",
+ "started": "2026-12-26T12:43:11Z",
+ "host": {
+  "desc": "-",
+  "warm_pool": 0,
+  "admitted_vms": 1
+ },
+ "boatd_options": "{\"cgroupParent\":\"boat-bench\",\"reflink\":\"always\",\"bootTimeoutS\":120,\"defaultImage\":\"slim\",\"memOvercommit\":1,\"cpuOvercommit\":24,\"hostHttpsPort\":8443,\"hostHttpsAddrs\":[\"10.200.0.1\"],\"defaultTeam\":{\"maxVMs\":16},\"untrustedTenants\":true,\"standaloneSSH\":false,\"btrfsQgroups\":true,\"storageOvercommit\":1,\"uplinkSharePct\":25,\"uplinkFairQueue\":true,\"ioCost\":true,\"ioCostQoS\":\"rpct=95 rlat=5000 wpct=95 wlat=10000 min=25 max=400\",\"ioMaxMBps\":4000,\"ioMaxIOPS\":200000,\"ctPerVM\":4096,\"hostDirtyRatio\":20,\"allowSMTP\":false,\"warmPool\":false,\"uffdRestore\":false,\"ksmTeam\":\"\",\"warmSpares\":0,\"jailGid\":899999}",
+ "preset": "untrusted",
+ "fc_cache_type": "Unsafe",
+ "run_url": "https://github.com/aicodeking/pandaos/actions/runs/51946918059",
+ "source_commit": "cc1fb34c341d648e0132374313d60c06af269b3a",
+ "client": {
+  "cpu_model": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz x2",
+  "os": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+  "egress": "IAD US"
+ },
+ "parts": "r",
+ "repeats": [
+  {
+   "index": 0,
+   "metrics": {
+    "create_ready_s": 4.173475139999937,
+    "rand_write_iops": 56780,
+    "rand_read_iops": 59281
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 8038,
+    "disk_gib": 50.8,
+    "cpu_model": "Intel(R) Xeon(R) Processor @ 2.80GHz",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "IAD",
+    "egress_country": "US"
+   }
+  },
+  {
+   "index": 1,
+   "metrics": {
+    "create_ready_s": 1.7759855090000656,
+    "rand_write_iops": 46761,
+    "rand_read_iops": 62649
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 8038,
+    "disk_gib": 50.8,
+    "cpu_model": "Intel(R) Xeon(R) Processor @ 2.80GHz",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "IAD",
+    "egress_country": "US"
+   }
+  },
+  {
+   "index": 2,
+   "metrics": {
+    "create_ready_s": 1.8758405159999256,
+    "rand_write_iops": 51250,
+    "rand_read_iops": 62436
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 8038,
+    "disk_gib": 50.8,
+    "cpu_model": "Intel(R) Xeon(R) Processor @ 2.80GHz",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "IAD",
+    "egress_country": "US"
+   }
+  },
+  {
+   "index": 3,
+   "metrics": {
+    "create_ready_s": 1.7137655789999826,
+    "rand_write_iops": 50865,
+    "rand_read_iops": 65368
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 8038,
+    "disk_gib": 50.8,
+    "cpu_model": "Intel(R) Xeon(R) Processor @ 2.80GHz",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "IAD",
+    "egress_country": "US"
+   }
+  },
+  {
+   "index": 4,
+   "metrics": {
+    "create_ready_s": 1.7528368060000048,
+    "rand_write_iops": 54727,
+    "rand_read_iops": 73930
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 8038,
+    "disk_gib": 50.8,
+    "cpu_model": "Intel(R) Xeon(R) Processor @ 2.80GHz",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "IAD",
+    "egress_country": "US"
+   }
+  },
+  {
+   "index": 5,
+   "metrics": {
+    "create_ready_s": 1.7573413190000338,
+    "rand_write_iops": 46783,
+    "rand_read_iops": 78452
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 8038,
+    "disk_gib": 50.8,
+    "cpu_model": "Intel(R) Xeon(R) Processor @ 2.80GHz",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "IAD",
+    "egress_country": "US"
+   }
+  },
+  {
+   "index": 6,
+   "metrics": {
+    "create_ready_s": 1.6924257260000104,
+    "rand_write_iops": 54224,
+    "rand_read_iops": 67794
+   },
+   "errors": {},
+   "api_calls": {
+    "create_ready_s": 2
+   },
+   "probe": {
+    "nproc": 4,
+    "cpu_count": 4,
+    "mem_mib": 8038,
+    "disk_gib": 50.8,
+    "cpu_model": "Intel(R) Xeon(R) Processor @ 2.80GHz",
+    "kernel": "6.1.191",
+    "os": "Ubuntu 24.04.5 LTS",
+    "virt": "kvm",
+    "system_node": "v26.13.0",
+    "user": "dev",
+    "home_fs": "ext2/ext3",
+    "egress_colo": "IAD",
+    "egress_country": "US"
+   }
+  }
+ ]
+}

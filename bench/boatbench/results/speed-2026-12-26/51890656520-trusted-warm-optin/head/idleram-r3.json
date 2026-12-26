@@ -1,0 +1,311 @@
+{
+ "created": {
+  "20s": {
+   "host_mib_per_vm": 220.2,
+   "cgroups": {
+    "vm-8b1e43214a6d": {
+     "anon": 260.9,
+     "shmem": 0.0,
+     "file_mapped": 57.7,
+     "file": 492.5
+    },
+    "vm-661b4158efca": {
+     "anon": 250.1,
+     "shmem": 0.0,
+     "file_mapped": 51.3,
+     "file": 444.8
+    },
+    "vm-c57a5f3adc25": {
+     "anon": 214.1,
+     "shmem": 0.0,
+     "file_mapped": 51.4,
+     "file": 465.2
+    },
+    "vm-67c2dd7bc97d": {
+     "anon": 213.9,
+     "shmem": 0.0,
+     "file_mapped": 51.7,
+     "file": 467.1
+    },
+    "vm-d7f8df676aae": {
+     "anon": 211.7,
+     "shmem": 0.0,
+     "file_mapped": 50.8,
+     "file": 445.1
+    }
+   },
+   "pager_mib": {
+    "vm-8b1e43214a6d": 5.3,
+    "vm-c57a5f3adc25": 3.3,
+    "vm-67c2dd7bc97d": 5.2,
+    "vm-d7f8df676aae": 3.5,
+    "vm-661b4158efca": 3.1
+   },
+   "vms": [
+    "vm-8b1e43214a6d",
+    "vm-c57a5f3adc25",
+    "vm-67c2dd7bc97d",
+    "vm-d7f8df676aae"
+   ]
+  },
+  "60s": {
+   "host_mib_per_vm": 218.5,
+   "cgroups": {
+    "vm-8b1e43214a6d": {
+     "anon": 261.4,
+     "shmem": 0.0,
+     "file_mapped": 59.1,
+     "file": 492.5
+    },
+    "vm-661b4158efca": {
+     "anon": 252.2,
+     "shmem": 0.0,
+     "file_mapped": 55.5,
+     "file": 446.7
+    },
+    "vm-c57a5f3adc25": {
+     "anon": 215.1,
+     "shmem": 0.0,
+     "file_mapped": 53.6,
+     "file": 469.7
+    },
+    "vm-67c2dd7bc97d": {
+     "anon": 214.8,
+     "shmem": 0.0,
+     "file_mapped": 53.7,
+     "file": 468.9
+    },
+    "vm-d7f8df676aae": {
+     "anon": 213.0,
+     "shmem": 0.0,
+     "file_mapped": 53.4,
+     "file": 449.2
+    }
+   },
+   "pager_mib": {
+    "vm-8b1e43214a6d": 5.4,
+    "vm-c57a5f3adc25": 3.4,
+    "vm-67c2dd7bc97d": 5.3,
+    "vm-d7f8df676aae": 3.6,
+    "vm-661b4158efca": 3.2
+   },
+   "vms": [
+    "vm-8b1e43214a6d",
+    "vm-c57a5f3adc25",
+    "vm-67c2dd7bc97d",
+    "vm-d7f8df676aae"
+   ]
+  }
+ },
+ "resumed": {
+  "20s": {
+   "host_mib_per_vm": 92.3,
+   "cgroups": {
+    "vm-8b1e43214a6d": {
+     "anon": 114.0,
+     "shmem": 0.0,
+     "file_mapped": 0.4,
+     "file": 636.5
+    },
+    "vm-661b4158efca": {
+     "anon": 252.4,
+     "shmem": 0.0,
+     "file_mapped": 55.8,
+     "file": 435.7
+    },
+    "vm-c57a5f3adc25": {
+     "anon": 90.1,
+     "shmem": 0.0,
+     "file_mapped": 1.3,
+     "file": 590.6
+    },
+    "vm-67c2dd7bc97d": {
+     "anon": 90.8,
+     "shmem": 0.0,
+     "file_mapped": 0.6,
+     "file": 567.3
+    },
+    "vm-d7f8df676aae": {
+     "anon": 89.6,
+     "shmem": 0.0,
+     "file_mapped": 0.5,
+     "file": 545.3
+    }
+   },
+   "pager_mib": {
+    "vm-661b4158efca": 3.2,
+    "vm-8b1e43214a6d": 4.8,
+    "vm-c57a5f3adc25": 3.0,
+    "vm-67c2dd7bc97d": 4.8,
+    "vm-d7f8df676aae": 2.9
+   },
+   "vms": [
+    "vm-8b1e43214a6d",
+    "vm-c57a5f3adc25",
+    "vm-67c2dd7bc97d",
+    "vm-d7f8df676aae"
+   ]
+  },
+  "60s": {
+   "host_mib_per_vm": 130.7,
+   "cgroups": {
+    "vm-8b1e43214a6d": {
+     "anon": 148.1,
+     "shmem": 0.0,
+     "file_mapped": 65.3,
+     "file": 839.3
+    },
+    "vm-661b4158efca": {
+     "anon": 279.2,
+     "shmem": 0.0,
+     "file_mapped": 94.0,
+     "file": 405.8
+    },
+    "vm-c57a5f3adc25": {
+     "anon": 126.3,
+     "shmem": 0.0,
+     "file_mapped": 65.8,
+     "file": 789.0
+    },
+    "vm-67c2dd7bc97d": {
+     "anon": 127.2,
+     "shmem": 0.0,
+     "file_mapped": 65.7,
+     "file": 785.4
+    },
+    "vm-d7f8df676aae": {
+     "anon": 125.9,
+     "shmem": 0.0,
+     "file_mapped": 65.4,
+     "file": 734.0
+    }
+   },
+   "pager_mib": {
+    "vm-661b4158efca": 3.4,
+    "vm-8b1e43214a6d": 5.2,
+    "vm-c57a5f3adc25": 3.4,
+    "vm-67c2dd7bc97d": 5.2,
+    "vm-d7f8df676aae": 3.3
+   },
+   "vms": [
+    "vm-8b1e43214a6d",
+    "vm-c57a5f3adc25",
+    "vm-67c2dd7bc97d",
+    "vm-d7f8df676aae"
+   ]
+  }
+ },
+ "reclaimed": {
+  "20s": {
+   "host_mib_per_vm": 35.2,
+   "cgroups": {
+    "vm-8b1e43214a6d": {
+     "anon": 53.3,
+     "shmem": 0.0,
+     "file_mapped": 66.3,
+     "file": 847.0
+    },
+    "vm-661b4158efca": {
+     "anon": 53.5,
+     "shmem": 0.0,
+     "file_mapped": 94.1,
+     "file": 405.8
+    },
+    "vm-c57a5f3adc25": {
+     "anon": 33.3,
+     "shmem": 0.0,
+     "file_mapped": 66.3,
+     "file": 789.0
+    },
+    "vm-67c2dd7bc97d": {
+     "anon": 28.6,
+     "shmem": 0.0,
+     "file_mapped": 68.1,
+     "file": 795.3
+    },
+    "vm-d7f8df676aae": {
+     "anon": 47.7,
+     "shmem": 0.0,
+     "file_mapped": 66.1,
+     "file": 735.7
+    }
+   },
+   "pager_mib": {
+    "vm-661b4158efca": 0.9,
+    "vm-8b1e43214a6d": 0.7,
+    "vm-c57a5f3adc25": 0.6,
+    "vm-67c2dd7bc97d": 0.6,
+    "vm-d7f8df676aae": 0.7
+   },
+   "vms": [
+    "vm-8b1e43214a6d",
+    "vm-c57a5f3adc25",
+    "vm-67c2dd7bc97d",
+    "vm-d7f8df676aae"
+   ]
+  },
+  "60s": {
+   "host_mib_per_vm": 37.3,
+   "cgroups": {
+    "vm-8b1e43214a6d": {
+     "anon": 59.1,
+     "shmem": 0.0,
+     "file_mapped": 66.4,
+     "file": 409.2
+    },
+    "vm-661b4158efca": {
+     "anon": 57.4,
+     "shmem": 0.0,
+     "file_mapped": 94.1,
+     "file": 405.8
+    },
+    "vm-c57a5f3adc25": {
+     "anon": 40.5,
+     "shmem": 0.0,
+     "file_mapped": 66.3,
+     "file": 418.6
+    },
+    "vm-67c2dd7bc97d": {
+     "anon": 34.6,
+     "shmem": 0.0,
+     "file_mapped": 68.1,
+     "file": 424.4
+    },
+    "vm-d7f8df676aae": {
+     "anon": 53.8,
+     "shmem": 0.0,
+     "file_mapped": 66.1,
+     "file": 365.4
+    }
+   },
+   "pager_mib": {
+    "vm-661b4158efca": 0.9,
+    "vm-8b1e43214a6d": 0.7,
+    "vm-c57a5f3adc25": 0.6,
+    "vm-67c2dd7bc97d": 0.6,
+    "vm-d7f8df676aae": 0.7
+   },
+   "vms": [
+    "vm-8b1e43214a6d",
+    "vm-c57a5f3adc25",
+    "vm-67c2dd7bc97d",
+    "vm-d7f8df676aae"
+   ]
+  }
+ },
+ "advice": {
+  "swaps": "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/swapfile                               file\t\t3145724\t\t68\t\t-1\n/dev/zram0                              partition\t4194300\t\t610032\t\t100\n",
+  "first_exec_ms_before": [
+   10.2,
+   4.1,
+   22.8,
+   5.2
+  ],
+  "first_exec_ms_after": [
+   49.1,
+   35.5,
+   33.8,
+   28.8
+  ]
+ }
+}
