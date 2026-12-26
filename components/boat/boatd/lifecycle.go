@@ -536,7 +536,7 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 	t1 := time.Now()
 	m.killWait(id, v.PID)
 	m.dumpDone(id) // its cgroup is gone with the VMM; no setMemLimits follows a stop
-	t2 := time.Now()
+	t2 := stage(ctx, "stop.kill", t1)
 	if snap {
 		snap = os.Rename(filepath.Join(root, snapState), filepath.Join(root, vmstate)) == nil
 	}
@@ -550,7 +550,7 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 			os.Remove(filepath.Join(root, f))
 		}
 	}
-	t3 := time.Now()
+	t3 := stage(ctx, "stop.install", t2)
 	delVMNet(m.run, v)
 	v, err = m.update(id, reason, func(x *VM) {
 		x.State, x.PID, x.HasSnapshot, x.SnapSynced, x.AgentReady, x.ExpiresAt = Stopped, 0, snap, false, false, nil

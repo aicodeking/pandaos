@@ -15,7 +15,8 @@ import (
 	"time"
 )
 
-// boatd is killed at every stage of a create, a fork, a fork release and a resume, once
+// boatd is killed at every stage of a create, a fork, a fork release, a resume, a stop and a
+// named snapshot, once
 // with the VMMs surviving it and once with them dying too. The next boatd must leave no
 // process, netns, staging file or dir that no VM owns, and must not lose guest data.
 
@@ -89,6 +90,15 @@ func crashOps() []crashOp {
 			_, err := m.Start(ctx, id, nil)
 			return err
 		}},
+		// The two that write guest memory.
+		{"stop", withData, func(ctx context.Context, m *Manager, id string) error {
+			_, err := m.Stop(ctx, id, "")
+			return err
+		}},
+		{"snapshot", withData, func(ctx context.Context, m *Manager, id string) error {
+			_, err := m.CreateSnapshot(ctx, id, "s")
+			return err
+		}},
 	}
 }
 
@@ -127,7 +137,7 @@ func TestCrashAtEveryStage(t *testing.T) {
 			func(_ int, name string) { names = append(names, name) }); err != nil {
 			t.Fatalf("%s: %v", op.name, err)
 		}
-		if want := map[string]int{"resume": 1, "fork": 2, "fork-pending": 2}[op.name]; len(h.pagers) < want {
+		if want := map[string]int{"resume": 1, "fork": 2, "fork-pending": 2, "stop": 1, "snapshot": 1}[op.name]; len(h.pagers) < want {
 			t.Fatalf("%s: %d pagers, want %d: the crashes would miss them", op.name, len(h.pagers), want)
 		}
 		killAll(h)
@@ -205,6 +215,13 @@ func crashAt(t *testing.T, op crashOp, at int, vmmsDie bool) {
 	}
 	if id != "" {
 		keepsData(t, m2, id)
+		for _, s := range m2.Snapshots(id) { // a snapshot that is listed must bring the guest back
+			c, err := m2.Create(context.Background(), CreateReq{Team: "t", Snapshot: s.ID})
+			if err != nil {
+				t.Fatalf("create from snapshot %s after the crash: %v", s.ID, err)
+			}
+			keepsData(t, m2, c.ID)
+		}
 	}
 	for _, v := range m2.list("") {
 		if _, err := m2.Delete(context.Background(), v.ID); err != nil {
@@ -260,6 +277,15 @@ func noLeaks(t *testing.T, m *Manager, h *fakeHost) {
 	for _, d := range dirs {
 		if !ids[filepath.Base(d)] {
 			t.Errorf("leaked dir %s", d)
+		}
+	}
+	m.mu.Lock()
+	snaps := maps.Clone(m.snaps)
+	m.mu.Unlock()
+	dirs, _ = filepath.Glob(filepath.Join(m.cfg.StateDir, "snapshots", "*"))
+	for _, d := range dirs {
+		if _, ok := snaps[filepath.Base(d)]; !ok {
+			t.Errorf("leaked snapshot dir %s", d)
 		}
 	}
 	filepath.WalkDir(m.cfg.StateDir, func(p string, _ fs.DirEntry, _ error) error {

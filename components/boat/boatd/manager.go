@@ -1314,6 +1314,7 @@ func (m *Manager) sock(id string) (string, error) {
 func (m *Manager) reconcile() error {
 	rebooted := m.hostRebooted()
 	m.dropTorn("snapshots", "snap.json")
+	m.dropUnfinishedSnapshots()
 	m.dropTorn("vms", "vm.json")
 	snaps, err := loadAll[Snapshot](filepath.Join(m.cfg.StateDir, "snapshots"), "snap.json")
 	if err != nil {
@@ -1514,6 +1515,21 @@ func (m *Manager) dropTorn(sub, file string) {
 		if err := readJSON(p, &v); err != nil {
 			log.Printf("%s: dropping what a crash left torn: %v", p, err)
 			m.removeStoreDir(filepath.Dir(p))
+		}
+	}
+}
+
+// dropUnfinishedSnapshots removes the dirs of snapshots that boatd died while taking: their
+// snap.json, written last, is missing. Nobody can name such a snapshot, so nothing else
+// would ever delete it, and its memory and disk would count against the host's storage.
+func (m *Manager) dropUnfinishedSnapshots() {
+	dirs, _ := filepath.Glob(filepath.Join(m.cfg.StateDir, "snapshots", "*"))
+	for _, d := range dirs {
+		if _, err := os.Stat(filepath.Join(d, "snap.json")); os.IsNotExist(err) {
+			log.Printf("%s: dropping a snapshot that a crash cut short", d)
+			if err := m.removeStoreDir(d); err != nil {
+				log.Printf("%s: %v", d, err)
+			}
 		}
 	}
 }
