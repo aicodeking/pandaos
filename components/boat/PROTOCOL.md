@@ -111,10 +111,11 @@ Notes:
   - boatd logs each stop's phases: `stop (<reason>|force) snapshot= kill= flush= state= net=` (ms), after the `snapshot (diff|full) sync= pause= write=` line of the snapshot itself.
 - **start** (`startVM`)
   - Optional `ttl_s` (0 to 315360000) atomically updates the VM's `ttl_s` and computes `expires_at` (`now + ttl_s`, or `""` when 0) as the VM enters `running` (including in-place when already `running`).
-  - With a snapshot: boatd restores it (load + resume), consumes `vmstate` (`mem` stays as the backing file), and resets the guest clock with `set_clock` (falling back to `exec date -s @now` as root on older agents).
+  - With a snapshot: boatd restores it (load + resume), deletes `vmstate` once the guest agent has answered (`mem` stays as the backing file), and resets the guest clock with `set_clock` (falling back to `exec date -s @now` as root on older agents).
   - Without a snapshot: cold boot.
   - `fresh_boot:true` on a stopped VM discards its stop snapshot (`vmstate` and `mem` are deleted, `has_snapshot` becomes false) and cold boots from the disk, never restoring the old memory. boat-api sends it on a start without a secret environment after a run that had secrets, so the old guest RAM cannot reach the new run. On a VM that is not `stopped` or in `error` (for example `running`) it is refused with 409 and the VM is left unchanged.
-  - If the restore fails: cold boot.
+  - If Firecracker refuses the snapshot (it answers with an error): cold boot, and the snapshot is deleted.
+  - If the restore fails in any other way before the guest agent has answered (Firecracker exits right after the load, say): see [A resume that dies](#a-resume-that-dies). The start then answers 500 with the reason, and the VM is `stopped` again with the same text in `error`.
 - **fork**
   - Running parent: boatd pauses it, snapshots it, reflink-copies disk + mem + vmstate into the new VM, then resumes the parent. The pause lasts as long as writing the dirty pages and reflinking the disk.
   - Forks of one running parent serialize through the freeze (dump + reflink + resume): the parent's snapshot files (`mem`, `vmstate`) are single-slot, so only one freeze can write them at a time. A child's disk allocation and boot overlap the next fork's freeze, but the freezes themselves run one after another, so a fan-out of N forks from one running parent pays the freeze N times in sequence. Fork from a stopped parent, or from a saved snapshot, to avoid the freeze.
@@ -323,7 +324,22 @@ runDir/routes.json
 - A saved snapshot is usable when the API returns, and durable shortly after: `snap.json` carries `unsynced:true` until its memory is fsynced. After a host crash an unsynced snapshot keeps its disk and loses its memory (it restores cold), and a `snap.json` torn by the crash removes the snapshot.
 - If a snapshot fails after Firecracker may have cleared its dirty bitmap, `diff_ok` goes false and the next snapshot is `Full`.
 - boatd asks the guest to `sync` before each pause. Phase timings are logged: `snapshot (diff) sync= pause= write= written=`, `snapshot install merge=`, `freeze disk= rest=`.
-- `vmstate` is consumed by a restore; `mem` stays until the next snapshot or cold boot.
+- `vmstate` stays until the restored guest's agent has answered, then it is deleted; `mem` stays until the next snapshot or cold boot.
+
+### A resume that dies
+
+Firecracker can exit right after it loaded a snapshot, for example with `KVM_EXIT_FAIL_ENTRY` under nested virtualization. This applies to every restore: start, fork, create from a snapshot or a warm template. boatd loads the same memory a second time, once, only if the VMM exited on its own and the dead run did nothing that anyone could have seen. It checks after the VMM is gone:
+
+| Must hold | How it is known |
+|---|---|
+| The guest answered nobody | No vsock connection to its agent was ever completed, by boatd's health check or anyone else. No request is sent before that, and nothing on the host listens for connections a guest would open |
+| It sent no network traffic | The receive counters (packets, errors, drops) of the VM's `tap0` are 0. The netns and tap are new for each try, and the tap outlives the VMM |
+| It wrote nothing to its disk | `rootfs.ext4` still has the mtime (1970-01-01 00:00:01) that boatd set before the VMM started. The host kernel moves it with every write |
+
+- **The second try fails too** (or there was none because the client went away, or the VMM never started): the memory stays where it is, `has_snapshot` stays true, and the next start tries again.
+- **One of the three does not hold, or cannot be read:** no second load, ever. `vmstate` and `mem` move to `kept/` in the VM's dir, `has_snapshot` is false, and the next start boots from the disk. `kept/` goes with the next memory save, a `fresh_boot` or the VM's deletion. It is there for an operator; no API reads it.
+- **boatd dies between the load and the answer:** before each load boatd writes the file `loaded`, which names that `vmstate`. The next boatd finds it and never loads that memory again: a VMM that still lives and was `running` is adopted, else the memory moves to `kept/`. For a start the file is fsynced before the load, so the same holds after a host crash.
+- A new VM (create, fork) carries `need_identity:true` until `set_identity` has succeeded once. A later start of one that failed to come up sends it then, so a fork never runs on with its parent's SSH host keys.
 
 ### Admission and storage limits
 
@@ -384,7 +400,7 @@ runDir/routes.json
 - **vhost-user-blk**, which would move the data path out of the VMM onto a multi-queue backend, cannot be snapshotted in Firecracker, and boatd's stop, fork and snapshots are memory snapshots.
 - **Snapshots write every dirty page.** `dump_dirty` (diff snapshots) writes each page dirtied since the last dump, also pages the balloon has reported free since (zeros on the host, still dirty in KVM's log). That is not what makes a first stop slow: in boat-e2e's first stop of an 8 GiB VM holding 2 GiB of random data in `/dev/shm` (15.47 s, run 42820379276) the dump was 2518 MiB, of which 64 MiB were all-zero 2 MiB blocks; the time is the `fsync` of real guest memory at the runner's disk speed (write 2.2 s, `fsync` 12.7 s, about 200 MB/s). Punching zero blocks out of a first dump before its `fsync` was tried in that run and cost (a 384 ms scan) about what it saved, so it was dropped. Leaving the `fsync` to the background instead would not remove the write either: the next diff snapshot reflinks this file and waits for its writeback (the stop after the next start, gated at 6 s, would pay the 12 s).
 
-**Restore** is lazy already: Firecracker's `File` memory backend mmaps `mem` MAP_PRIVATE and faults pages on demand, which is why a UFFD handler would add a process and no speed here. Every restore gets a new VMGenID from Firecracker, and a create, fork or new-from-snapshot gets fresh host entropy before its new identity (see `reseed`).
+**Restore** is lazy already: Firecracker's `File` memory backend mmaps `mem` MAP_PRIVATE and faults pages on demand, and `uffdRestore` (below) replaces most of those faults with a bulk copy. Every restore gets a new VMGenID from Firecracker, and a create, fork or new-from-snapshot gets fresh host entropy before its new identity (see `reseed`).
 
 **`warmPool`** (boatd's default off; the NixOS module turns it on unless `untrustedTenants`, which refuses it): a create restores a template instead of booting. boatd boots one VM of each image + size in use (default image + size at startup, others after their first cold create), under team `_warm`, waits for it to settle, drops its page cache and saves a memory snapshot in `stateDir/warm/`. Templates are not VMs in RAM, so an idle pool costs disk only. A template is rebuilt when the image, kernel or Firecracker binary changes, and one that fails to restore is deleted.
 

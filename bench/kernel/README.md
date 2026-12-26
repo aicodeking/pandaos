@@ -9,6 +9,7 @@ production host. Results that led to a decision are in `results/`.
 | `boot.py` | cold create A/B, samples alternating (ABBA); idle RSS, exec latency, disk throughput, stat; a boot timeline per image as raw guest output |
 | `disk.py` | disk throughput of `base`, a second `base` (the noise floor) and `head`, taking turns; runs on a push with `[diskab]` in the message |
 | `ready.py` | the first exec after a create, memory restore, fork and fresh boot finds a guest that is up, with its whole disk |
+| `resume_death.py` | Firecracker is killed at a different moment of each of 40 resumes: the disk's data is always there, the RAM's exactly when the guest was restored |
 | `hostab.py` | one host kernel setting on and off in turn (sched_ext, THP, MGLRU) while some VMs compile and others answer `exec` |
 | `test_kernel_bench.py` | parsing, the decision rule and `check-config.py` |
 

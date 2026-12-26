@@ -34,11 +34,12 @@ func str(m map[string]any, k string) string {
 	return s
 }
 
-// publicVM drops fields that may carry secrets (boatd echoes env back).
+// publicVM drops fields that may carry secrets (boatd echoes env back) and boatd's own
+// note that a new VM still needs its identity.
 func publicVM(vm VM) VM {
 	out := make(VM, len(vm))
 	for k, v := range vm {
-		if k != "env" {
+		if k != "env" && k != "need_identity" {
 			out[k] = v
 		}
 	}
