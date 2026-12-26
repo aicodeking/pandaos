@@ -18,8 +18,8 @@ import (
 // costs a fault that looks the page up in the page cache, and often a second one that
 // copies it. With uffdRestore Firecracker maps anonymous memory instead and hands its
 // faults to a process of ours, the pager: it copies the recorded working set (memws.go)
-// in bulk while the VMM starts, then serves the pages nobody foresaw. What the guest only
-// reads it copies write-protected, so that the next dump stays as small as what was written.
+// in bulk while the VMM starts, then serves the pages nobody foresaw. It copies most of what
+// a guest reads later write-protected, so that the next dump need not write it (keepClean).
 //
 // The guest cannot run without its pager, so the two live and die together. The pager
 // runs in the VM's cgroup (its memory counts there, and it outlives boatd as the VMM

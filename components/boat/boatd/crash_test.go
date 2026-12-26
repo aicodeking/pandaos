@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -166,7 +169,17 @@ func crashAt(t *testing.T, op crashOp, at int, vmmsDie bool) {
 	for _, clone := range m.memClones { // it would have died with boatd, not written on
 		<-clone
 	}
+	ids := slices.Collect(maps.Keys(m.vms))
 	m.mu.Unlock()
+	for _, id := range ids { // nor would its load mark
+		if _, ok := trials.Load(m.agentSock(id)); ok {
+			eventually(t, "the load mark", func() bool {
+				b, _ := os.ReadFile(filepath.Join(m.vmDir(id), loadMark))
+				key, err := m.stateKey(id)
+				return err == nil && string(b) == key
+			})
+		}
+	}
 	if vmmsDie {
 		killAll(h)
 	}

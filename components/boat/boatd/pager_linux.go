@@ -30,7 +30,6 @@ const (
 
 	uffdRegisterBoth = 1 | 2 // missing pages and writes to protected ones
 	uffdCopyWP       = 2     // UFFDIO_COPY_MODE_WP
-	uffdFaultWrite   = 1
 	uffdFaultWP      = 2
 
 	uffdEventPagefault = 0x12
@@ -39,7 +38,7 @@ const (
 
 	pagerChunk = 256 << 10 // of the working set per copy: a fault waits for one at most
 	pagerRetry = 50 * time.Microsecond
-	pagerWrite = 32 << 10 // made writable from the first write to a protected page on: writers go on
+	pagerFree  = 1024 // faults served without write protection, see keepClean: a start has fewer
 	// Every fault that waits for the disk holds a thread, and the VM's cgroup has 256
 	// (pids.max), while KVM alone may wait for 64 pages per vCPU. The Go runtime aborts
 	// when it cannot start a thread. The queue is longer than the faults a VM can have.
@@ -374,7 +373,8 @@ type pager struct {
 	log     io.Writer
 	logged  int
 	served  atomic.Int64
-	protect uint64        // the copy mode for what is only read, see keepClean
+	protect uint64        // the copy mode of the pages around a fault, see keepClean
+	free    int64         // faults until then
 	setup   time.Duration // until it could take the VMM's call
 	settle  time.Duration // from the working set to giveBack; 0: never
 	source  sync.RWMutex  // over mem; written with TryLock only: a waiting writer would stop serve, which its readers wait for
@@ -394,18 +394,23 @@ func newPager(uffd int, regions []guestRegion, mem *memSource) (*pager, error) {
 	if len(regions) == 0 {
 		return nil, errors.New("no guest regions")
 	}
-	return &pager{uffd: uffd, regions: regions, mem: mem, page: page, cluster: pagerCluster, die: func(err error) { log.Fatalf("pager: %v", err) },
+	return &pager{uffd: uffd, regions: regions, mem: mem, page: page, cluster: pagerCluster, free: pagerFree, die: func(err error) { log.Fatalf("pager: %v", err) },
 		removed: make([]uint64, size/page/64+1), buf: make([]byte, 64*uffdMsgLen)}, nil
 }
 
 // pageFault is a fault's address and its UFFD_PAGEFAULT_FLAG_*.
 type pageFault struct{ addr, flags uint64 }
 
-// keepClean makes copies write-protected unless a write asked for them. KVM maps a page
-// that the guest reads writable if the host's mapping is, and then counts it as dirty: the
-// next stop would write all that the guest had read (2 GiB: 9 s, not 1). A mapped memory
-// file has no such pages. The first write to a protected page costs one more fault.
-// A kernel without write protection serves on: only its stops are slower.
+// keepClean lets later copies be write-protected. KVM maps a page that the guest reads
+// writable if the host's mapping is, and then counts it as dirty: the next stop would write
+// all that the guest had read (2 GiB: 9 s, not 1). A mapped memory file has no such pages.
+//
+// But the first write to a protected page costs one more fault, some 50 us, and a start
+// writes to much of what it touches. So the working set and the first pagerFree faults are
+// copied writable. After that only the page that faulted is: KVM asks for each as if to
+// write (its async_pf_execute), so nobody can tell a read. The rest of its cluster is
+// protected. A stop then writes wsMaxBytes, pagerFree clusters and a 16th of what else was
+// read too much, at most. A kernel without write protection serves on.
 func (p *pager) keepClean() {
 	for _, r := range p.regions {
 		if _, e := p.ioctl(uffdioRegister, r.Base, r.Size, uffdRegisterBoth); e != 0 {
@@ -469,7 +474,7 @@ func (p *pager) populate(ws []pageRange) {
 		go func() {
 			defer copiers.Done()
 			for c := range chunks {
-				if _, e := p.fill(c.r, c.at, c.length, p.protect, true, true); e != 0 && !harmless(e) {
+				if _, e := p.fill(c.r, c.at, c.length, 0, true, true); e != 0 && !harmless(e) {
 					p.die(fmt.Errorf("working set: %w", e))
 				}
 			}
@@ -579,16 +584,19 @@ func (p *pager) serveFault(f pageFault, wait bool) syscall.Errno {
 		if f.addr < r.Base || f.addr-r.Base >= r.Size {
 			continue
 		}
-		at := (f.addr - r.Base) / p.page * p.page
-		if f.flags&uffdFaultWP != 0 {
-			return p.unprotect(r.Base+at, min(pagerWrite, r.Size-at), wait)
-		}
-		mode := p.protect
-		if f.flags&uffdFaultWrite != 0 {
-			mode = 0
-		}
 		// Forward from the fault to the end of its cluster, or to the first page that is there.
-		n, e := p.fill(r, at, min(at/p.cluster*p.cluster+p.cluster, r.Size)-at, mode, false, wait)
+		at := (f.addr - r.Base) / p.page * p.page
+		end := min(at/p.cluster*p.cluster+p.cluster, r.Size)
+		if f.flags&uffdFaultWP != 0 { // writers go on
+			return p.unprotect(r.Base+at, end-at, wait)
+		}
+		if p.protect != 0 && p.served.Load() >= p.free { // the page itself last: that wakes the guest
+			if _, e := p.fill(r, at+p.page, end-at-p.page, p.protect, false, false); e != 0 && e != syscall.EAGAIN && !harmless(e) {
+				return e
+			}
+			end = at + p.page
+		}
+		n, e := p.fill(r, at, end-at, 0, false, wait)
 		switch {
 		case n > 0 && (e == syscall.EEXIST || e == syscall.EAGAIN):
 			return 0

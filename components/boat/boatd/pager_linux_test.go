@@ -117,7 +117,7 @@ func TestPagerServesARealGuest(t *testing.T) {
 		t.Fatal(err)
 	}
 	var faulted bytes.Buffer
-	p.log, p.die = &faulted, func(err error) { t.Error(err) }
+	p.log, p.die, p.free = &faulted, func(err error) { t.Error(err) }, 1
 	ended := make(chan error, 1)
 	go func() { ended <- p.serve(int(vmmFD), []pageRange{{int64(3 * page), int64(40 * page)}, {0, 1}}) }()
 
@@ -127,19 +127,16 @@ func TestPagerServesARealGuest(t *testing.T) {
 			t.Fatalf("page %d differs", i)
 		}
 	}
-	// What was only read stays protected, so that KVM does not count it as dirty; a write lifts that.
-	for _, i := range []int{511, 100, 3} { // by a fault, by its cluster, from the working set
-		o := at(i * page)
-		if !writeProtected(t, guest[o:]) {
-			t.Fatalf("page %d is writable after a read", i)
-		}
-		if guest[o] = want[i*page]; writeProtected(t, guest[o:]) || !bytes.Equal(guest[o:o+page], want[i*page:(i+1)*page]) {
-			t.Fatalf("page %d after a write to it", i)
+	// What came along with a fault stays protected, so that KVM does not count it as dirty
+	// when the guest reads it; a write lifts that.
+	for i, want := range map[int]bool{3: false, 100: false, 101: true} { // working set, fault, around it
+		if writeProtected(t, guest[at(i*page):]) != want {
+			t.Fatalf("page %d: write-protected %t", i, !want)
 		}
 	}
-	o := at(400 * page) // never read
-	if guest[o] = want[400*page]; writeProtected(t, guest[o:]) || !bytes.Equal(guest[o:o+page], want[400*page:401*page]) {
-		t.Fatal("a page that a write brought in")
+	o := at(101 * page)
+	if guest[o] = want[101*page]; writeProtected(t, guest[o:]) || !bytes.Equal(guest[o:o+page], want[101*page:102*page]) {
+		t.Fatal("a write to a protected page")
 	}
 	p.giveBack() // the pages not asked for yet still come
 	// The balloon gives pages back, touched and untouched ones: they read as zeros, their neighbours do not.
