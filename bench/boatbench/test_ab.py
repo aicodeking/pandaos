@@ -32,14 +32,28 @@ class AB(unittest.TestCase):
             write_side(h, [0.1, 0.2, 0.3], 1)
             text = ab.render(b, h)
         self.assertIn("| create_ready_s | 0.400 / ", text)
-        self.assertIn("| 2.00x | met |", text)
+        self.assertIn("| 2.00x [", text)
         self.assertIn("| create-warm | vmm | 9.0 / 9.0 [9.0-9.0] n=1 | 2.0 / 2.0 [2.0-2.0] n=1 |", text)
         self.assertIn("| create-warm | dump.write |", text)
         self.assertIn("- head: results-pandaos-x.json r0 fork: boom", text)
 
+    def test_throughput_is_better_higher(self):
+        self.assertEqual(ab.speedup([100.0], [150.0], higher=True), (1.5, 1.5, 1.5))
+        self.assertEqual(ab.speedup([1.0], [2.0]), (0.5, 0.5, 0.5))
+
+    def test_idle_ram(self):
+        with tempfile.TemporaryDirectory() as t:
+            step = {"20s": {"host_mib_per_vm": 200.0, "vms": ["vm-1"], "pager_mib": {"vm-1": 3.0},
+                            "cgroups": {"vm-1": {"anon": 50.0}, "vm-spare": {"anon": 70.0}}}}
+            with open(os.path.join(t, "idleram-r1.json"), "w") as f:
+                json.dump({"created": step, "resumed": step, "reclaimed": step, "advice": {}}, f)
+            idle = ab.load_idle(t)
+        self.assertEqual(idle, {"created, 20s idle": ([200.0], [53.0]), "resumed, 20s idle": ([200.0], [53.0])})
+        self.assertIn("| created, 20s idle | - | 200 / 200 [200-200] n=1 | - |", ab.idle_table({}, idle)[2])
+
     def test_missed_and_missing(self):
         rows = ab.metrics_table({m: [1.0] for m in ab.METRICS}, {**{m: [0.6] for m in ab.METRICS}, "fork_ready_s": []})
-        self.assertTrue(any("create_ready_s" in r and "1.67x | MISSED" in r for r in rows))
+        self.assertTrue(any("create_ready_s" in r and "1.67x [1.67-1.67] | MISSED" in r for r in rows))
         self.assertTrue(any("fork_ready_s" in r and r.endswith("| - | - |") for r in rows))
 
 

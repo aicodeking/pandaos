@@ -161,6 +161,8 @@ class Repeat:
         if "a" in self.parts:
             self.step("node_loop", lambda: m.update(node_runs_s=[
                 W.parse_geomean(gexec(self.d, a, W.NODE_RUN)) for _ in range(W.PTS_PASSES)]))
+        if "q" in self.parts:
+            self.step("disk_quick", lambda: m.update(W.parse_bb_json(gexec(self.d, a, W.DISK_QUICK))))
         if "d" in self.parts:
             self.step("disk", lambda: self.disk(a))
         if "e" in self.parts:
@@ -709,7 +711,7 @@ def main(argv=None):
                    help="per-VM working set in MiB for --density-workload memory (default 1024)")
     r.add_argument("--repeats", type=int, default=5)
     r.add_argument("--settle", type=float, default=0, help="idle seconds before each repeat")
-    r.add_argument("--only", default=ALL_PARTS, help="workload letters, e.g. 'a,b' (default all: abcdefg)")
+    r.add_argument("--only", default=ALL_PARTS, help="workload letters, e.g. 'a,b' (default all: abcdefg; q: a 2 s disk check)")
     r.add_argument("--out", default="boatbench-results")
     g = sub.add_parser("report")
     g.add_argument("results", nargs="+")
@@ -724,8 +726,8 @@ def main(argv=None):
     c.add_argument("--prices", default=os.path.join(HERE, "prices.json"))
     c.add_argument("--out")
     a = p.parse_args(argv)
-    if a.cmd == "run" and (a.repeats < 1 or not set(a.only.replace(",", "")) <= set(ALL_PARTS)):
-        p.error("--repeats must be >= 1 and --only a subset of abcdefg")
+    if a.cmd == "run" and (a.repeats < 1 or not set(a.only.replace(",", "")) <= set(ALL_PARTS + "q")):
+        p.error("--repeats must be >= 1 and --only a subset of abcdefg and q (a 2 s disk check, for A/Bs)")
     if a.cmd == "run" and a.driver == "host" and not set(a.only.replace(",", "")) <= drivers.Host.PARTS:
         p.error("--driver host only runs workloads a, d and g")
     if a.cmd == "run" and a.with_env and a.no_env:

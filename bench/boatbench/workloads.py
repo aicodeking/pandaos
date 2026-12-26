@@ -153,6 +153,14 @@ print("BB_JSON " + json.dumps(out))
 PY
 """
 
+# ~2 s: short enough for every sample of an A/B, unlike DISK. As bench/kernel/disk.py.
+DISK_QUICK = r"""
+f=$HOME/bbquick
+w=$(dd if=/dev/zero of=$f bs=1M count=512 oflag=direct conv=fsync 2>&1 | sed -n 's/^.*copied, \([0-9.]*\) s.*/\1/p')
+r=$(dd if=$f of=/dev/null bs=1M iflag=direct 2>&1 | sed -n 's/^.*copied, \([0-9.]*\) s.*/\1/p'); rm -f $f
+awk -v w="$w" -v r="$r" 'BEGIN { printf "BB_JSON {\"quick_write_mibps\": %.1f, \"quick_read_mibps\": %.1f}\n", 512/w, 512/r }'
+"""
+
 NET = r"""
 BBDL='%s' BBLAT='%s' python3 - <<'PY'
 import json, os, statistics, subprocess

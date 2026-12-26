@@ -48,7 +48,7 @@ on:
         type: number
         default: 6
       ab_only:
-        description: "sides=ab: workloads of each VM sample (b lifecycle, d disk, ...)"
+        description: "sides=ab: workloads of each VM sample (b lifecycle, q 2 s disk check, d disk, ...)"
         type: string
         default: "b"
       ab_idle_vms:
