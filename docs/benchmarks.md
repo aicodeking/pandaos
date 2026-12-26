@@ -122,11 +122,14 @@ A trusted cold create (`warmPool` off, AMD EPYC 9V74, the same trusted run) went
 The 0.85x random write seen once before is real, and `uffdRestore` causes it: a VM whose memory the pager
 copies in writes 4 KiB blocks at random 0.69-0.82x as fast as on `main`; with the option off it is as fast.
 In the second run the head samples split in two: 9 of 24 near base (33-35k IOPS), the rest at 26-30k.
-A paired test on one boatd that alternates VMs with and without the pager
-([kernel-bench 51959961488](https://github.com/AICodeKing/pandaos/actions/runs/51959961488), 6 runners,
-60 VMs per side, its own writer at about 14k IOPS) shows only 0.97x (blocks of four, interquartile range
-0.91-1.02). We have not found why the full benchmark loses more. The main suspect, not proven: the pages
-that the pager write-protects to keep stops small cost one extra fault on their first write.
+
+We then compared VMs with and without the pager on one boatd of one commit, with the same fio job
+([run 52011675561](https://github.com/AICodeKing/pandaos/actions/runs/52011675561), AMD EPYC 9V74, 4 blocks of
+four VMs): 24,280 against 32,831 IOPS, **0.80x** [0.76-0.93]. So the loss is the pager's and not another
+change's. **We have not found the cause.** Ruled out: the pages the pager write-protects (0.67x [0.62-0.69] with
+none), the pager's CPU use (under 1 s per VM), and a busy host (58-72% idle). VMs are either fast or slow:
+13 of 18 with the pager were below 26,000 IOPS, and 2 of 22 without it. A smaller writer at about 14k IOPS
+showed only 0.97x ([kernel-bench 51959961488](https://github.com/AICodeKing/pandaos/actions/runs/51959961488), 60 VMs per side).
 
 **Idle RAM per VM** after 60 s without a request: the VM cgroup's anonymous memory plus its pager, median in MiB.
 
@@ -139,14 +142,25 @@ that the pager write-protects to keep stops small cost one extra fault on their 
 | Untrusted, created (n = 6) | 435 [432-436] | 358 [356-358] |
 | Untrusted, resumed (n = 6) | 23 [19-24] | 187 [186-189] |
 
+**Second round, the same day** (`fd02a5a`: a restore with nothing recorded to copy ahead maps the memory
+file, without a pager; [run 52011718228](https://github.com/AICodeKing/pandaos/actions/runs/52011718228), n = 21 per side,
+[all numbers](../bench/boatbench/results/speed-2026-12-26b/)). Speedup against `main`:
+
+| | Trusted, defaults (AMD EPYC 9V45) | Untrusted, 4 GiB (AMD EPYC 9V74) |
+|---|---|---|
+| Create | 2.49x [2.38-2.61] | **1.33x** [1.22-1.64] (cold) |
+| Fork | 2.24x [2.17-2.64] | 2.05x [1.71-2.34] |
+| Resume | 4.13x [3.80-4.41] | 2.99x [2.53-3.26] |
+| Create from a snapshot | 3.62x [3.54-3.75] | 1.13x [0.98-1.21] |
+
 ### What we missed
 
-- **Cold creates are 1.34-1.35x faster, not 2x.** About one in ten took 9-14 s before and after.
-- **Fork is 1.84x with untrusted tenants** and with `warmPool` off, not 2x.
+- **Cold creates are 1.33-1.35x faster, not 2x.** About one in ten took 9-14 s before and after.
+- **Fork is about 2x at best with untrusted tenants** (1.84x, then 2.05x [1.71-2.34]) and 1.84x with `warmPool` off.
 - **Idle RAM grew far more than our 5% limit** for every VM that was restored from memory. This comes from `uffdRestore` and is an [accepted exception](boat.md#speed-and-ram).
-- **Create from a snapshot was slower in the untrusted run (0.82x).** The source VM had cold-booted, so nothing had recorded which memory it needs, and the new VM fetched about 7,000 groups of pages one by one. The same case was 1.09x and 1.55x faster on two AMD runners.
-- **Exec round trips did not improve reliably.** The p50 ranged from 0.85x to 1.11x over our runs, the p95 from 0.90x to 1.06x.
-- **Random 4 KiB disk writes are slower with `uffdRestore` on:** 0.69x and 0.82x in two trusted runs, cause not isolated (see Disk above). Random reads, sequential I/O and VMs that cold-boot are unchanged.
+- **Create from a snapshot of a cold-booted VM gains little: 1.13x [0.98-1.21].** Nothing has recorded which memory the VM needs. With the pager this was 0.82x on an Intel runner, but 1.09x and 1.55x on two AMD runners, so mapping the file instead ends a loss on one CPU and probably gives up some gain on others. Not measured again on Intel. The first resume of a VM that was never saved before follows the same rule and was not measured on its own.
+- **Exec round trips did not improve reliably.** The p50 ranged from 0.85x to 1.15x over our runs, the p95 from 0.90x to 1.06x.
+- **Random 4 KiB disk writes are slower with `uffdRestore` on:** 0.69x and 0.82x against `main`, 0.80x on one boatd; cause not found (see Disk above). Random reads, sequential I/O and VMs that cold-boot are unchanged.
 - **A stop after a resume can write more:** 393 MiB instead of 248 MiB after the guest read 2 GiB and wrote 200 MiB (boat-e2e).
 
 The speedup depends on the runner's CPU, so compare before and after within a run and never across runs.

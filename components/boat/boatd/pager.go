@@ -48,9 +48,9 @@ var errNothingToPage = errors.New("no working set and no hot layers: the file is
 // startPager starts the pager of v's VMM and reports whether the restore can use it.
 //
 // Without a recorded working set and without hot layers the pager has nothing to copy
-// ahead, and serving each fault through it costs more than the kernel's own fault on the
-// mapped file (an untrusted create from a snapshot of a cold-booted VM: 0.82x). The file is
-// mapped then; the next dump records the working set from the file's page cache
+// ahead, and serving each fault through it can cost more than the kernel's own fault on the
+// mapped file (an untrusted create from a snapshot of a cold-booted VM: 0.82x of main on
+// Intel, though 1.55x on an AMD host; docs/benchmarks.md). The file is mapped then; the next dump records the working set from the file's page cache
 // (touchedRanges), as without uffdRestore. The warm template's recording run is the one
 // exception: its pager logs each fault (recordWarmWS).
 func (m *Manager) startPager(v VM, root string, uid, gid, vmm int) bool {
