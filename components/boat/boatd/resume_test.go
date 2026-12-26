@@ -94,7 +94,7 @@ func TestResumeThatDiesTwiceKeepsItsMemory(t *testing.T) {
 		t.Fatalf("%d loads in one start, want 2", loads)
 	}
 	noLeaks(t, m, h)
-	eventually(t, "the kept memory to be durable", func() bool { v, _ := m.get(id); return v.SnapSynced })
+	eventually(t, "the kept memory to be durable", func() bool { return onDisk(t, m, id).SnapSynced })
 	m.closeWatches()
 	m2, err := newManager(m.cfg, h.run, h) // a boatd restart does not cost it either
 	if err != nil {
@@ -265,7 +265,7 @@ func TestAdoptedAndDeadBeforeTheAnswer(t *testing.T) {
 // boatd is killed before the VMM was told to load: that memory never ran.
 func TestBoatdKilledBeforeTheLoad(t *testing.T) {
 	m, h, id := stoppedVM(t, nil)
-	eventually(t, "the snapshot to be durable", func() bool { v, _ := m.get(id); return v.SnapSynced })
+	eventually(t, "the snapshot to be durable", func() bool { return onDisk(t, m, id).SnapSynced })
 	killedAt(t, m, h, id, "fence")
 	os.Remove(filepath.Join(m.vmDir(id), loadMark)) // as if it had not got that far
 	m2 := nextBoatd(t, m, h)
@@ -279,7 +279,7 @@ func TestBoatdKilledBeforeTheLoad(t *testing.T) {
 // the guest's writes too: the mark, which was synced before the load, tells.
 func TestHostCrashAfterAResumeDoesNotLoadAgain(t *testing.T) {
 	m, h, id := stoppedVM(t, nil)
-	eventually(t, "the snapshot to be durable", func() bool { v, _ := m.get(id); return v.SnapSynced })
+	eventually(t, "the snapshot to be durable", func() bool { return onDisk(t, m, id).SnapSynced })
 	rec, err := os.ReadFile(filepath.Join(m.vmDir(id), "vm.json"))
 	if err != nil {
 		t.Fatal(err)
