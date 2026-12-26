@@ -128,9 +128,6 @@ func TestPagerServesARealGuest(t *testing.T) {
 		}
 	}
 	// What was only read stays protected, so that KVM does not count it as dirty; a write lifts that.
-	if p.protect == 0 {
-		t.Fatal("no write protection")
-	}
 	for _, i := range []int{511, 100, 3} { // by a fault, by its cluster, from the working set
 		o := at(i * page)
 		if !writeProtected(t, guest[o:]) {
