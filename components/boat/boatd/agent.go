@@ -169,6 +169,7 @@ func dialAgentHS(ctx context.Context, sock string) (*agentConn, error) {
 		c.Close()
 		return nil, fmt.Errorf("vsock handshake: %q %v", line, err)
 	}
+	agentHeard(sock)
 	if !stop() { // ctx ended meanwhile: its deadline stays
 		c.Close()
 		return nil, ctx.Err()

@@ -63,10 +63,15 @@ func (c *fcClient) call(ctx context.Context, method, path string, body any) erro
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("firecracker %s %s: HTTP %d: %s", method, path, resp.StatusCode, bytes.TrimSpace(msg))
+		return &fcRefused{fmt.Sprintf("firecracker %s %s: HTTP %d: %s", method, path, resp.StatusCode, bytes.TrimSpace(msg))}
 	}
 	return nil
 }
+
+// fcRefused: Firecracker answered a request with an error, as opposed to not at all.
+type fcRefused struct{ msg string }
+
+func (e *fcRefused) Error() string { return e.msg }
 
 // pause is quick unless the VMM is hanging on purpose, with the VM's lock held here.
 func (c *fcClient) pause(ctx context.Context) error {
@@ -198,6 +203,8 @@ type procs interface {
 	Adopt(pid int, id string) <-chan struct{}
 	Alive(pid int, id string) bool
 	Kill(pid int)
+	// TapFrames counts what v's VMM has sent to the network (resume.go).
+	TapFrames(v VM) (uint64, error)
 	// StartPager starts the pager of the VMM vmm (pager.go). It ends with that VMM.
 	StartPager(v VM, root string, ws []pageRange, layers []*memLayer, cluster, uid, gid, vmm int) (pid int, err error)
 }

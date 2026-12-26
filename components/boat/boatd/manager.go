@@ -193,6 +193,7 @@ func newManager(cfg Config, run runner, p procs) (*Manager, error) {
 	cfg.enableKSM()
 	rerr := m.reconcile()
 	if rerr == nil {
+		m.noteHostBoot()
 		m.retryLeftoverTombstones()
 	}
 	return m, rerr
@@ -777,7 +778,7 @@ func (m *Manager) reserveVMLocked(v VM, st State) (VM, error) {
 			break
 		}
 	}
-	v.State, v.Ports, v.CreatedAt = st, []Port{}, m.now()
+	v.State, v.Ports, v.CreatedAt, v.NeedIdentity = st, []Port{}, m.now(), true
 	m.allocating[v.ID] = v
 	return v, nil
 }
@@ -1310,6 +1311,7 @@ func (m *Manager) sock(id string) (string, error) {
 // reconcile loads state after a boatd (re)start: re-adopts live firecracker
 // processes, and marks VMs whose process is gone as stopped.
 func (m *Manager) reconcile() error {
+	rebooted := m.hostRebooted()
 	m.dropTorn("snapshots", "snap.json")
 	m.dropTorn("vms", "vm.json")
 	snaps, err := loadAll[Snapshot](filepath.Join(m.cfg.StateDir, "snapshots"), "snap.json")
@@ -1408,6 +1410,13 @@ func (m *Manager) reconcile() error {
 			}
 			continue
 		}
+		if v.State == Stopped && m.mayHaveRun(v.ID) { // the host died before the start's record was durable
+			m.setAside(v.ID)
+			if _, err := m.update(v.ID, "", func(x *VM) { x.HasSnapshot, x.SnapSynced, x.Error = false, false, errMayHaveRun.Error() }); err != nil {
+				return err
+			}
+			continue
+		}
 		if v.State == Stopped && v.HasSnapshot && !v.SnapSynced {
 			// Maybe a host crash before the fsync: the memory file cannot be trusted.
 			log.Printf("%s: stop snapshot was not synced; the next start cold-boots", v.ID)
@@ -1440,6 +1449,7 @@ func (m *Manager) reconcile() error {
 				unlock := m.lock(v.ID)
 				defer unlock()
 				m.unpause(v, done)
+				m.settleAdopted(v, done)
 				if m.dumpGeneration(v.ID) == 0 {
 					m.setMemLimits(v)
 				}
@@ -1464,7 +1474,12 @@ func (m *Manager) reconcile() error {
 			os.Remove(filepath.Join(root, f))
 		}
 		os.Remove(filepath.Join(m.vmDir(v.ID), memStage))
+		// Running, or loaded, or of a time before the host went down: not a memory to trust.
+		aside := (v.State == Running || rebooted || m.mayHaveRun(v.ID)) && m.setAside(v.ID)
 		nv := m.deadState(v)
+		if aside && nv.State == Stopped {
+			nv.Error = errMayHaveRun.Error()
+		}
 		// It was running and nobody stopped it: boatd or the host died. Its memory
 		// is gone; bring it back cold from its disk (see resumeAll).
 		nv.ResumeOnBoot = nv.ResumeOnBoot || (v.State == Running && !alive && nv.State == Stopped && m.cfg.ResumeCrashed)
@@ -1554,8 +1569,12 @@ func (m *Manager) watch(id string, pid int, done <-chan struct{}) {
 	log.Printf("%s: firecracker pid %d exited on its own (cgroup oom_kill %d)", id, pid, m.oomKills(id))
 	m.procs.Kill(pid) // never leave a VM running behind a "stopped" record
 	delVMNet(m.run, v)
+	aside := m.setAside(id) // adopted, and dead before its guest answered
 	if _, err := m.update(id, "exited", func(v *VM) {
 		v.State, v.PID, v.HasSnapshot, v.AgentReady = Stopped, 0, false, false
+		if aside {
+			v.Error = errMayHaveRun.Error()
+		}
 	}); err != nil {
 		log.Printf("%s: %v", id, err)
 	}

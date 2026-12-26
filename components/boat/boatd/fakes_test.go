@@ -49,6 +49,8 @@ type fakeHost struct {
 	slowGo      chan struct{}   // "slow" execs (sessions) send their end once this is closed
 	loseExec    int             // ignore this many exec requests (lost in a vsock reset)
 	execKilled  map[string]bool // execs (by argv[0]) the agent reports timed out and killed
+	frames      uint64          // what every tap has counted
+	dieAfter    []func(*fakeFC) // run by the next loads just before they answer
 	sockDelay   time.Duration   // the API socket appears this long after the start (a stalled fs)
 }
 
@@ -259,6 +261,12 @@ func (h *fakeHost) StartPager(v VM, root string, ws []pageRange, layers []*memLa
 	return h.next, os.WriteFile(filepath.Join(root, pagerSock), nil, 0o600)
 }
 
+func (h *fakeHost) TapFrames(VM) (uint64, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.frames, nil
+}
+
 func (h *fakeHost) pagerOf(vmm int) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -420,6 +428,18 @@ func (f *fakeFC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.mu.Lock()
 			f.tap = ov[0].(map[string]any)["host_dev_name"].(string)
 			f.mu.Unlock()
+		}
+		f.h.mu.Lock()
+		var hook func(*fakeFC)
+		if len(f.h.dieAfter) > 0 {
+			hook, f.h.dieAfter = f.h.dieAfter[0], f.h.dieAfter[1:]
+		}
+		f.h.mu.Unlock()
+		if hook != nil {
+			hook(f)
+		}
+		if !f.h.Alive(f.pid, f.id) {
+			break
 		}
 		if err := f.startAgent(); err != nil {
 			fault(w, err.Error())

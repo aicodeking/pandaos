@@ -290,36 +290,6 @@ func (m *Manager) chownRoot(v VM) error {
 	})
 }
 
-// bootNew starts a freshly materialized VM and gives the guest its identity.
-func (m *Manager) bootNew(ctx context.Context, v VM, restore bool, env map[string]string) (VM, error) {
-	return m.bootNewSync(ctx, v, restore, env, true)
-}
-
-func (m *Manager) bootNewSync(ctx context.Context, v VM, restore bool, env map[string]string, syncNet bool) (VM, error) {
-	defer m.bootIO()()
-	t0 := time.Now()
-	v, err := m.bootWithSync(ctx, v, restore, syncNet)
-	if err != nil {
-		return m.failSync(v.ID, err, syncNet)
-	}
-	t1 := time.Now()
-	if syncNet {
-		if v.SSHPolicyReady {
-			err = m.syncNet()
-		} else {
-			err = m.syncRoutes()
-		}
-		if err != nil {
-			return m.failSync(v.ID, err, true)
-		}
-	}
-	stage(ctx, "publish", t1)
-	log.Printf("%s: boot=%dms net=%dms", v.ID, t1.Sub(t0).Milliseconds(), time.Since(t1).Milliseconds())
-	return m.initGuest(ctx, v, env, true, restore)
-}
-
-const guestInitFactor = 2 // whole guest init, in units of bootTimeoutS
-
 func (m *Manager) fail(id string, err error) (VM, error) {
 	return m.failSync(id, err, true)
 }
@@ -347,13 +317,11 @@ func (m *Manager) bootArgs(v VM) string {
 	return fmt.Sprintf("%s ip=%s::%s:255.255.0.0:%s:eth0:off", args, v.IP, m.cfg.gateway(), v.Name)
 }
 
-// boot launches firecracker and either cold-boots or restores root/{vmstate,mem}.
-func (m *Manager) boot(ctx context.Context, v VM, restore bool) (VM, error) {
-	return m.bootWithSync(ctx, v, restore, true)
-}
-
-func (m *Manager) bootWithSync(ctx context.Context, v VM, restore, syncBefore bool) (VM, error) {
+// bootWithSync launches firecracker and either cold-boots or, with a trial, restores
+// root/{vmstate,mem}. What a failed restore leaves is bringUp's to look at and end.
+func (m *Manager) bootWithSync(ctx context.Context, v VM, tr *trial, syncBefore bool) (VM, error) {
 	var err error
+	restore := tr != nil
 	t := time.Now()
 	if restore {
 		m.prefetchMem(v)
@@ -390,6 +358,9 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, restore, syncBefore bo
 	m.mu.Lock()
 	m.dones[v.ID] = done
 	m.mu.Unlock()
+	if restore {
+		tr.done = done
+	}
 	if v, err = m.update(v.ID, "", func(x *VM) { x.PID = pid }); err != nil {
 		return v, err
 	}
@@ -402,12 +373,12 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, restore, syncBefore bo
 	t1 := stage(ctx, "sock", t)
 	fc := newFC(filepath.Join(root, apiSock))
 	if err == nil && restore {
-		if err = fc.restore(ctx, m.cfg.DiffSnapshots, paged); err == nil {
-			// vmstate is consumed; mem stays: it backs the guest (MAP_PRIVATE) and is the next diff's base.
-			os.Remove(filepath.Join(root, vmstate))
-		}
+		err = m.load(ctx, v, tr, fc, paged)
 	} else if err == nil {
 		err = fc.boot(ctx, v, m.bootArgs(v), m.cfg.DiffSnapshots, m.cfg)
+	}
+	if err != nil && restore {
+		return v, err
 	}
 	if err != nil {
 		m.killWait(v.ID, pid)
@@ -432,58 +403,6 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, restore, syncBefore bo
 		}
 		x.ExpiresAt = deadline(m.now(), x.TTLS)
 	})
-}
-
-// initGuest waits for the agent, then (new VMs) sets identity, (restores)
-// fixes the clock, and pushes env. An image without an agent still runs:
-// agent_ready stays false.
-func (m *Manager) initGuest(ctx context.Context, v VM, env map[string]string, identity, restored bool) (VM, error) {
-	// The guest is untrusted and may answer health, then hang on the next op.
-	ctx, cancel := context.WithTimeout(ctx, guestInitFactor*time.Duration(m.cfg.BootTimeoutS)*time.Second)
-	defer cancel()
-	m.mu.Lock()
-	done := m.dones[v.ID]
-	m.mu.Unlock()
-	go func() { // a dead VMM's guest never answers: do not wait out the boot timeout
-		select {
-		case <-done:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	sock := filepath.Join(m.root(v.ID), vsockUDS)
-	t0 := time.Now()
-	err := waitAgent(ctx, sock, time.Duration(m.cfg.BootTimeoutS)*time.Second)
-	t1 := stage(ctx, "agent", t0)
-	if err == nil && identity {
-		m.reseed(ctx, v, sock)
-		stage(ctx, "reseed", t1)
-	}
-	if err == nil && identity {
-		_, err = agentCall(ctx, sock, m.identityReq(v))
-	}
-	t2 := stage(ctx, "identity", t1) // reseed included
-	if err == nil && restored {
-		m.syncClock(ctx, sock)
-		if v.DiskGrown {
-			if gerr := m.growGuestDisk(ctx, v); gerr != nil {
-				log.Printf("%s: grow disk after restore: %v", v.ID, gerr)
-			} else {
-				v, _ = m.update(v.ID, "", func(x *VM) { x.DiskGrown = false })
-			}
-		}
-	}
-	if err == nil && len(env) > 0 {
-		_, err = agentCall(ctx, sock, map[string]any{"op": "set_env", "vars": env})
-	}
-	stage(ctx, "clock_env", t2)
-	log.Printf("%s: guest init agent=%dms identity=%dms clock+env=%dms", v.ID, t1.Sub(t0).Milliseconds(), t2.Sub(t1).Milliseconds(), time.Since(t2).Milliseconds())
-	msg := ""
-	if err != nil {
-		msg = err.Error()
-		log.Printf("%s: %v", v.ID, err)
-	}
-	return m.update(v.ID, "", func(x *VM) { x.AgentReady, x.Error = err == nil, msg })
 }
 
 // identityReq is the set_identity op that makes a guest v.
@@ -618,6 +537,11 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 	if snap {
 		snap = os.Rename(filepath.Join(root, snapState), filepath.Join(root, vmstate)) == nil
 	}
+	if snap {
+		if err := m.dropKept(id); err != nil {
+			log.Printf("%s: %v", id, err)
+		}
+	}
 	if !snap {
 		for _, f := range []string{memFile, vmstate, snapState, snapDiff, memNew} {
 			os.Remove(filepath.Join(root, f))
@@ -733,33 +657,28 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 		// vmstate first: the pair is only a snapshot while both exist. A removal that
 		// fails (other than "already gone") fails the start: booting would restore the
 		// memory fresh_boot promises to discard.
-		if derr := m.removeMemory(root); derr != nil {
+		if derr := errors.Join(m.removeMemory(root), m.dropKept(id)); derr != nil {
 			return m.fail(id, derr)
 		}
 	}
 	restore := !freshBoot && exists(filepath.Join(root, vmstate)) && exists(filepath.Join(root, memFile))
-	defer m.bootIO()()
-	v, err = m.boot(ctx, v, restore)
-	if err != nil && restore {
-		log.Printf("%s: restore failed, cold booting: %v", id, err)
-		os.Remove(filepath.Join(root, vmstate))
-		os.Remove(filepath.Join(root, memFile))
+	if restore && m.mayHaveRun(id) {
+		m.setAside(id)
 		restore = false
-		v, err = m.boot(ctx, v, false)
 	}
-	t0 := time.Now()
-	if err == nil {
-		if v.SSHPolicyReady {
-			err = m.syncNet()
-		} else {
-			err = m.syncRoutes()
+	defer m.bootIO()()
+	nv, err := m.bringUp(ctx, v, env, restore, true)
+	var refused *fcRefused
+	if restore && errors.As(err, &refused) {
+		log.Printf("%s: restore refused, cold booting: %v", id, err)
+		if err = m.removeMemory(root); err == nil {
+			nv, err = m.bringUp(ctx, v, env, false, true)
 		}
 	}
 	if err != nil {
-		return m.fail(id, err)
+		return m.failUp(id, err, Stopped, true)
 	}
-	stage(ctx, "publish", t0)
-	return m.initGuest(ctx, v, env, false, restore)
+	return nv, nil
 }
 
 // Fork clones a running (paused for the snapshot) or stopped VM. labels nil:

@@ -85,6 +85,8 @@ func (p *slowDoneProcs) Alive(pid int, id string) bool {
 	defer p.mu.Unlock()
 	return p.alive[pid]
 }
+func (*slowDoneProcs) TapFrames(VM) (uint64, error) { return 0, nil }
+
 func (p *slowDoneProcs) Kill(pid int) {
 	// Process exits 2ms after SIGKILL, while done channel (simulating fallback
 	// Adopt at max backoff) would not close for 200ms.

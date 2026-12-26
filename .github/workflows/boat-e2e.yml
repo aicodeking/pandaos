@@ -356,6 +356,13 @@ jobs:
         with:
           node-version: 22
 
+      - name: A dead restore's network counters (needs root)
+        run: |
+          cd components/boat/boatd
+          go test -c -o "$RUNNER_TEMP/boatd.test" .
+          sudo "$RUNNER_TEMP/boatd.test" -test.v -test.run TestTapFramesOfARealTap | tee "$RUNNER_TEMP/tap.txt"
+          grep -q '^--- PASS: TestTapFramesOfARealTap' "$RUNNER_TEMP/tap.txt"
+
       - name: e2e
         if: github.event_name != 'workflow_dispatch' || !inputs.calibrate_boot_cap
         run: components/boat/e2e.sh "$OUT" 2>&1 | tee e2e.log; test "${PIPESTATUS[0]}" = 0

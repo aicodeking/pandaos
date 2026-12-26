@@ -179,6 +179,13 @@ jobs:
         run: |
           . "$BENCH_WORK/env"
           python3 bench/kernel/ready.py --image head --out out/boot/ready.json
+      - name: Firecracker killed at every moment of a resume loses no guest data
+        if: success() || failure()
+        run: |
+          . "$BENCH_WORK/env"
+          sudo BOATD_CONFIG="$BOATD_CONFIG" BENCH_STATE="$BENCH_STATE" python3 -B bench/kernel/resume_death.py --image head --out out/boot/resume-death.json |
+            tee resume-death.txt; test "${PIPESTATUS[0]}" = 0
+          tail -1 resume-death.txt >>"$GITHUB_STEP_SUMMARY"
       - name: boatd log on failure
         if: failure()
         run: sudo tail -n 80 "$BENCH_WORK/boatd.log"

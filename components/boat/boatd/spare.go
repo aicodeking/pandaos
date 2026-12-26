@@ -226,7 +226,7 @@ func (m *Manager) takeSpare(ctx context.Context, r CreateReq, p createPlan) (_ V
 	defer unlock()
 	t0 := time.Now()
 	v, err := m.update(s.id, "created", func(x *VM) { // durable, still without network and identity
-		x.Spare, x.PendingCopy, x.AgentReady = false, false, false
+		x.Spare, x.PendingCopy, x.AgentReady, x.NeedIdentity = false, false, false, true
 		x.Labels, x.TTLS, x.IdleStopS = p.base.Labels, p.base.TTLS, p.base.IdleStopS
 		x.CreatedAt = m.now()
 		if r.Name != "" {
