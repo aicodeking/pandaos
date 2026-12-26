@@ -42,7 +42,7 @@ class Boatd:
         finally:
             c.close()
         if r.status >= 300:
-            raise RuntimeError("%s %s: %d %s" % (method, path, r.status, data[:500]))
+            raise RuntimeError("%s %s: %d %s" % (method, path, r.status, data[:1000]))
         return data
 
     def create(self, image, name, size="default"):

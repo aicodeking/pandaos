@@ -22,9 +22,16 @@ import (
 )
 
 const (
-	uffdioCopy     = 0xC028AA03
-	uffdioZeropage = 0xC020AA04
-	uffdioWake     = 0x8010AA02
+	uffdioRegister  = 0xC020AA00
+	uffdioWake      = 0x8010AA02
+	uffdioCopy      = 0xC028AA03
+	uffdioZeropage  = 0xC020AA04
+	uffdioUnprotect = 0xC018AA06 // UFFDIO_WRITEPROTECT with mode 0
+
+	uffdRegisterBoth = 1 | 2 // missing pages and writes to protected ones
+	uffdCopyWP       = 2     // UFFDIO_COPY_MODE_WP
+	uffdFaultWrite   = 1
+	uffdFaultWP      = 2
 
 	uffdEventPagefault = 0x12
 	uffdEventRemove    = 0x15
@@ -32,6 +39,7 @@ const (
 
 	pagerChunk = 256 << 10 // of the working set per copy: a fault waits for one at most
 	pagerRetry = 50 * time.Microsecond
+	pagerWrite = 32 << 10 // made writable from the first write to a protected page on: writers go on
 	// Every fault that waits for the disk holds a thread, and the VM's cgroup has 256
 	// (pids.max), while KVM alone may wait for 64 pages per vCPU. The Go runtime aborts
 	// when it cannot start a thread. The queue is longer than the faults a VM can have.
@@ -366,6 +374,7 @@ type pager struct {
 	log     io.Writer
 	logged  int
 	served  atomic.Int64
+	protect uint64        // the copy mode for what is only read, see keepClean
 	setup   time.Duration // until it could take the VMM's call
 	settle  time.Duration // from the working set to giveBack; 0: never
 	source  sync.RWMutex  // over mem; written with TryLock only: a waiting writer would stop serve, which its readers wait for
@@ -389,12 +398,31 @@ func newPager(uffd int, regions []guestRegion, mem *memSource) (*pager, error) {
 		removed: make([]uint64, size/page/64+1), buf: make([]byte, 64*uffdMsgLen)}, nil
 }
 
+// pageFault is a fault's address and its UFFD_PAGEFAULT_FLAG_*.
+type pageFault struct{ addr, flags uint64 }
+
+// keepClean makes copies write-protected unless a write asked for them. KVM maps a page
+// that the guest reads writable if the host's mapping is, and then counts it as dirty: the
+// next stop would write all that the guest had read (2 GiB: 9 s, not 1). A mapped memory
+// file has no such pages. The first write to a protected page costs one more fault.
+// A kernel without write protection serves on: only its stops are slower.
+func (p *pager) keepClean() {
+	for _, r := range p.regions {
+		if _, e := p.ioctl(uffdioRegister, r.Base, r.Size, uffdRegisterBoth); e != 0 {
+			log.Printf("%s no write protection, stops write more: %v", pagerSays, e)
+			return
+		}
+	}
+	p.protect = uffdCopyWP
+}
+
 func (p *pager) serve(vmmFD int, ws []pageRange) error {
-	queue := make(chan uint64, pagerQueue)
+	p.keepClean()
+	queue := make(chan pageFault, pagerQueue)
 	for range pagerWorkers {
 		go func() {
-			for addr := range queue {
-				p.fault(addr, true)
+			for f := range queue {
+				p.fault(f, true)
 			}
 		}()
 	}
@@ -419,8 +447,8 @@ func (p *pager) serve(vmmFD int, ws []pageRange) error {
 		if len(faults) == 1 && len(queue) == 0 && p.fault(faults[0], false) {
 			continue
 		}
-		for _, addr := range faults {
-			queue <- addr
+		for _, f := range faults {
+			queue <- f
 		}
 	}
 }
@@ -441,7 +469,7 @@ func (p *pager) populate(ws []pageRange) {
 		go func() {
 			defer copiers.Done()
 			for c := range chunks {
-				if _, e := p.fill(c.r, c.at, c.length, true, true); e != 0 && !harmless(e) {
+				if _, e := p.fill(c.r, c.at, c.length, p.protect, true, true); e != 0 && !harmless(e) {
 					p.die(fmt.Errorf("working set: %w", e))
 				}
 			}
@@ -482,7 +510,7 @@ func harmless(e syscall.Errno) bool {
 }
 
 // drain reads the queue: it returns the faults and marks what the guest gave back.
-func (p *pager) drain() (faults []uint64, err error) {
+func (p *pager) drain() (faults []pageFault, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for {
@@ -498,8 +526,10 @@ func (p *pager) drain() (faults []uint64, err error) {
 			a, b := binary.NativeEndian.Uint64(m[8:]), binary.NativeEndian.Uint64(m[16:])
 			switch m[0] {
 			case uffdEventPagefault: // flags, address
-				faults = append(faults, b)
-				p.record(b)
+				faults = append(faults, pageFault{b, a})
+				if a&uffdFaultWP == 0 { // else the page was there
+					p.record(b)
+				}
 			case uffdEventRemove: // start, end
 				p.remove(a, b)
 			}
@@ -532,26 +562,33 @@ func (p *pager) isRemoved(off uint64) bool {
 }
 
 // fault serves one fault. false: it has to wait for an unread remove event, and wait is false.
-func (p *pager) fault(addr uint64, wait bool) bool {
-	e := p.serveFault(addr, wait)
+func (p *pager) fault(f pageFault, wait bool) bool {
+	e := p.serveFault(f, wait)
 	if e == syscall.EAGAIN {
 		return false
 	}
 	p.served.Add(1)
 	if e != 0 && !harmless(e) {
-		p.die(fmt.Errorf("fault at %#x: %w", addr, e))
+		p.die(fmt.Errorf("fault at %#x (flags %d): %w", f.addr, f.flags, e))
 	}
 	return true
 }
 
-func (p *pager) serveFault(addr uint64, wait bool) syscall.Errno {
+func (p *pager) serveFault(f pageFault, wait bool) syscall.Errno {
 	for _, r := range p.regions {
-		if addr < r.Base || addr-r.Base >= r.Size {
+		if f.addr < r.Base || f.addr-r.Base >= r.Size {
 			continue
 		}
+		at := (f.addr - r.Base) / p.page * p.page
+		if f.flags&uffdFaultWP != 0 {
+			return p.unprotect(r.Base+at, min(pagerWrite, r.Size-at), wait)
+		}
+		mode := p.protect
+		if f.flags&uffdFaultWrite != 0 {
+			mode = 0
+		}
 		// Forward from the fault to the end of its cluster, or to the first page that is there.
-		at := (addr - r.Base) / p.page * p.page
-		n, e := p.fill(r, at, min(at/p.cluster*p.cluster+p.cluster, r.Size)-at, false, wait)
+		n, e := p.fill(r, at, min(at/p.cluster*p.cluster+p.cluster, r.Size)-at, mode, false, wait)
 		switch {
 		case n > 0 && (e == syscall.EEXIST || e == syscall.EAGAIN):
 			return 0
@@ -563,11 +600,23 @@ func (p *pager) serveFault(addr uint64, wait bool) syscall.Errno {
 	return syscall.EFAULT
 }
 
+// unprotect lets the guest write to the pages at addr, and wakes it. Pages that are not
+// there stay so.
+func (p *pager) unprotect(addr, length uint64, wait bool) syscall.Errno {
+	for {
+		_, e := p.ioctl(uffdioUnprotect, addr, length)
+		if e != syscall.EAGAIN || !wait {
+			return e
+		}
+		time.Sleep(pagerRetry) // a remove is unread, as in fill
+	}
+}
+
 // fill gives length bytes at offset at of r their content: the file's, or zeros once the
 // guest gave them back. It passes over pages that are there already, or stops at the first.
 // While a remove event is unread nothing can be filled: it waits, or returns EAGAIN.
-// n: how far it came.
-func (p *pager) fill(r guestRegion, at, length uint64, pass, wait bool) (n uint64, e syscall.Errno) {
+// mode: that of the copies. n: how far it came.
+func (p *pager) fill(r guestRegion, at, length, mode uint64, pass, wait bool) (n uint64, e syscall.Errno) {
 	p.source.RLock()
 	defer p.source.RUnlock()
 	for n < length {
@@ -575,7 +624,7 @@ func (p *pager) fill(r guestRegion, at, length uint64, pass, wait bool) (n uint6
 		// Reads the pages from the disk before mu is taken. An error shows again in the copy.
 		syscall.Syscall(syscall.SYS_MADVISE, uintptr(unsafe.Pointer(&src[0])), uintptr(len(src)), madvPopulateRead)
 		for done := uint64(0); done < uint64(len(src)); {
-			got, e := p.tryFill(r, at+n, src[done:])
+			got, e := p.tryFill(r, at+n, src[done:], mode)
 			done, n = done+got, n+got
 			switch {
 			case e == syscall.EAGAIN && got == 0 && !wait:
@@ -593,7 +642,7 @@ func (p *pager) fill(r guestRegion, at, length uint64, pass, wait bool) (n uint6
 }
 
 // tryFill fills the start of src's pages: as many as were all given back, or all were not.
-func (p *pager) tryFill(r guestRegion, at uint64, src []byte) (uint64, syscall.Errno) {
+func (p *pager) tryFill(r guestRegion, at uint64, src []byte, mode uint64) (uint64, syscall.Errno) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	n, removed := p.page, p.isRemoved(r.Offset+at)
@@ -603,7 +652,7 @@ func (p *pager) tryFill(r guestRegion, at uint64, src []byte) (uint64, syscall.E
 	if removed {
 		return p.ioctl(uffdioZeropage, r.Base+at, n)
 	}
-	return p.ioctl(uffdioCopy, r.Base+at, uint64(uintptr(unsafe.Pointer(&src[0]))), n)
+	return p.ioctl(uffdioCopy, r.Base+at, uint64(uintptr(unsafe.Pointer(&src[0]))), n, mode)
 }
 
 // ioctl returns how many bytes a copy or zeropage filled: with EAGAIN maybe some.
@@ -611,6 +660,9 @@ func (p *pager) ioctl(op uintptr, fields ...uint64) (uint64, syscall.Errno) {
 	var arg [5]uint64 // the longest: struct uffdio_copy
 	copy(arg[:], fields)
 	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(p.uffd), op, uintptr(unsafe.Pointer(&arg[0])))
-	filled := int64(arg[3]) + int64(arg[4]) // the last field of a zeropage or of a copy, whose mode (arg[3]) is 0
+	filled := int64(arg[3]) // the last field of a zeropage
+	if op == uffdioCopy {   // there it is the mode
+		filled = int64(arg[4])
+	}
 	return uint64(max(filled, 0)), e
 }

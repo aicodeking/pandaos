@@ -41,7 +41,7 @@ def killer(path, old, delay, killed):
 
 def outcome(log, error):
     if "may already have run" in error:
-        return "kept: " + re.findall(r"\(([^()]*)\)\"?\}?'?$", error.strip())[-1]
+        return "kept: " + re.findall(r"\(([^()]*)\)", error)[-1]  # the error's last remark names the trace
     if error:
         return "error: " + error[-300:]
     if "loading once more" in log:

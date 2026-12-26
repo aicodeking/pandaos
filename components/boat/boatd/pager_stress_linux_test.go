@@ -27,7 +27,7 @@ func TestPagerProcess(t *testing.T) {
 	}
 }
 
-// Many vCPUs fault while the working set is copied and the balloon gives pages back.
+// Many vCPUs read and write while the working set is copied and the balloon gives pages back.
 func TestPagerUnderLoad(t *testing.T) {
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(24)) // a faulting reader holds a P
@@ -99,7 +99,7 @@ func TestPagerUnderLoad(t *testing.T) {
 	var wg sync.WaitGroup
 	for r := 0; r < readers; r++ {
 		wg.Add(1)
-		go func(rnd *rand.Rand) {
+		go func(r int, rnd *rand.Rand) {
 			defer wg.Done()
 			for n := 0; n < 20000; n++ {
 				i := rnd.Intn(pages)
@@ -116,8 +116,16 @@ func TestPagerUnderLoad(t *testing.T) {
 					t.Errorf("page %d reads %d", i, got)
 					return
 				}
+				if n%3 == 0 { // to a protected page, a missing one, or one that is ours already
+					note := (*uint64)(unsafe.Pointer(&guest[i*page+8*(1+r)]))
+					atomic.StoreUint64(note, uint64(n))
+					if now := atomic.LoadUint64(note); now != uint64(n) && !(now == 0 && i >= pages/2) {
+						t.Errorf("page %d lost a write: %d, want %d", i, now, n)
+						return
+					}
+				}
 			}
-		}(rand.New(rand.NewSource(int64(r))))
+		}(r, rand.New(rand.NewSource(int64(r))))
 	}
 	wg.Wait()
 	killed.Store(true)

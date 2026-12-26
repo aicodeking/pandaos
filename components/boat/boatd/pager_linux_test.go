@@ -42,6 +42,21 @@ func guestMemory(t *testing.T, size int) ([]byte, int) {
 	return mem, int(fd)
 }
 
+// writeProtected reads the page's uffd-wp bit from pagemap.
+func writeProtected(t *testing.T, at []byte) bool {
+	t.Helper()
+	f, err := os.Open("/proc/self/pagemap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var b [8]byte
+	if _, err := f.ReadAt(b[:], int64(uintptr(unsafe.Pointer(&at[0])))/int64(os.Getpagesize())*8); err != nil {
+		t.Fatal(err)
+	}
+	return binary.NativeEndian.Uint64(b[:])>>57&1 == 1
+}
+
 func TestPagerServesARealGuest(t *testing.T) {
 	defer debug.SetGCPercent(debug.SetGCPercent(-1)) // a stopped world would stop the pager while a reader waits for it
 	page := os.Getpagesize()
@@ -111,6 +126,23 @@ func TestPagerServesARealGuest(t *testing.T) {
 		if o := i * page; !bytes.Equal(guest[at(o):at(o)+page], want[o:o+page]) {
 			t.Fatalf("page %d differs", i)
 		}
+	}
+	// What was only read stays protected, so that KVM does not count it as dirty; a write lifts that.
+	if p.protect == 0 {
+		t.Fatal("no write protection")
+	}
+	for _, i := range []int{511, 100, 3} { // by a fault, by its cluster, from the working set
+		o := at(i * page)
+		if !writeProtected(t, guest[o:]) {
+			t.Fatalf("page %d is writable after a read", i)
+		}
+		if guest[o] = want[i*page]; writeProtected(t, guest[o:]) || !bytes.Equal(guest[o:o+page], want[i*page:(i+1)*page]) {
+			t.Fatalf("page %d after a write to it", i)
+		}
+	}
+	o := at(400 * page) // never read
+	if guest[o] = want[400*page]; writeProtected(t, guest[o:]) || !bytes.Equal(guest[o:o+page], want[400*page:401*page]) {
+		t.Fatal("a page that a write brought in")
 	}
 	p.giveBack() // the pages not asked for yet still come
 	// The balloon gives pages back, touched and untouched ones: they read as zeros, their neighbours do not.
