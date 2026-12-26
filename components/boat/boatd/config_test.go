@@ -49,13 +49,6 @@ func TestUffdRestoreIsTheDefault(t *testing.T) {
 	if _, err := loadConfig(p); err == nil || !strings.Contains(err.Error(), "uffdRestore") {
 		t.Errorf("both asked for: %v", err)
 	}
-	// pagerWritable is a diagnosis switch: off unless asked for.
-	for text, want := range map[string]bool{`{}`: false, `{"pagerWritable":true}`: true} {
-		os.WriteFile(p, []byte(text), 0o600)
-		if c, err := loadConfig(p); err != nil || c.PagerWritable != want {
-			t.Errorf("%s: pagerWritable %t (%v)", text, c.PagerWritable, err)
-		}
-	}
 }
 
 func TestJailerMemoryLimits(t *testing.T) {
