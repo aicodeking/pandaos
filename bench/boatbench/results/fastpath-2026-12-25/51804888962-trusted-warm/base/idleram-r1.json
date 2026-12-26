@@ -1,0 +1,72 @@
+{
+ "created": {
+  "host_mib_per_vm": 47.0,
+  "cgroups": {
+   "vm-ce2ab4ae816b": {
+    "anon": 49.4,
+    "shmem": 0.0,
+    "file_mapped": 207.0,
+    "file": 532.1
+   },
+   "vm-67e2e8765cbb": {
+    "anon": 51.2,
+    "shmem": 0.0,
+    "file_mapped": 207.4,
+    "file": 683.3
+   },
+   "vm-2a8ef06f2533": {
+    "anon": 49.6,
+    "shmem": 0.0,
+    "file_mapped": 207.2,
+    "file": 677.2
+   },
+   "vm-9fab925c133f": {
+    "anon": 53.3,
+    "shmem": 0.0,
+    "file_mapped": 204.8,
+    "file": 674.3
+   }
+  },
+  "vms": [
+   "vm-67e2e8765cbb",
+   "vm-2a8ef06f2533",
+   "vm-9fab925c133f",
+   "vm-ce2ab4ae816b"
+  ]
+ },
+ "resumed": {
+  "host_mib_per_vm": 25.4,
+  "cgroups": {
+   "vm-ce2ab4ae816b": {
+    "anon": 26.8,
+    "shmem": 0.0,
+    "file_mapped": 116.2,
+    "file": 483.1
+   },
+   "vm-67e2e8765cbb": {
+    "anon": 25.6,
+    "shmem": 0.0,
+    "file_mapped": 120.1,
+    "file": 580.9
+   },
+   "vm-2a8ef06f2533": {
+    "anon": 25.9,
+    "shmem": 0.0,
+    "file_mapped": 110.7,
+    "file": 582.2
+   },
+   "vm-9fab925c133f": {
+    "anon": 25.7,
+    "shmem": 0.0,
+    "file_mapped": 118.5,
+    "file": 573.7
+   }
+  },
+  "vms": [
+   "vm-67e2e8765cbb",
+   "vm-2a8ef06f2533",
+   "vm-9fab925c133f",
+   "vm-ce2ab4ae816b"
+  ]
+ }
+}

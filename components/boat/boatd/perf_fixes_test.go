@@ -68,6 +68,10 @@ type slowDoneProcs struct {
 	dones map[int]chan struct{}
 }
 
+func (*slowDoneProcs) StartPager(VM, string, []pageRange, []*memLayer, int, int, int, int) (int, error) {
+	return 0, errors.New("none")
+}
+
 func (p *slowDoneProcs) Start(VM, string, int, int) (int, <-chan struct{}, error) {
 	return 0, nil, errors.New("unused")
 }

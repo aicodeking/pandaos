@@ -714,7 +714,7 @@ class Presets(unittest.TestCase):
         self.assertEqual(presets["untrusted"], nix)
         self.assertEqual(presets["untrusted"]["memOvercommit"], 1)
         self.assertEqual(presets["trusted"], {})
-        self.assertEqual(presets["trusted-warm"], {"warmPool": True})
+        self.assertEqual(presets["trusted-warm"], {"warmPool": True, "warmSpares": 1, "uffdRestore": True})
 
     def test_cache_type_from_options_then_boatd(self):
         self.assertTrue(boatbench.fc_cache_type('{"diskCache": "Writeback"}').startswith("Writeback"))
@@ -1122,6 +1122,14 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(r.rec["errors"], {})
         self.assertEqual(r.vms, [])
         self.assertEqual(r.snaps, [])
+
+    def test_snapshot_deleted_with_its_vm_is_no_cleanup_error(self):
+        r = boatbench.Repeat(self.d, "abc", 0, set())
+        ref = self.d.snapshot(self.d.create("owned"), "owned-snap")
+        r.snaps.append(ref)
+        with mock.patch.object(self.d, "delete_snapshot", side_effect=drivers.ApiError(404, "not_found", "DELETE")):
+            r.cleanup()
+        self.assertEqual((r.rec["errors"], r.snaps), ({}, []))
 
     def test_density_cleanup_preserves_failed_ids_and_allows_retry(self):
         trial = density.Density(self.d, "fixture", (1, 2), lambda m: None, boatbench.gexec, boatbench.ready)

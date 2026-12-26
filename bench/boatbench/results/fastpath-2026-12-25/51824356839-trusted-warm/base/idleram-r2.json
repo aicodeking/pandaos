@@ -1,0 +1,239 @@
+{
+ "created": {
+  "20s": {
+   "host_mib_per_vm": 37.6,
+   "cgroups": {
+    "vm-55a2a76b5929": {
+     "anon": 48.6,
+     "shmem": 0.0,
+     "file_mapped": 205.1,
+     "file": 551.4
+    },
+    "vm-71cb771ecf72": {
+     "anon": 47.4,
+     "shmem": 0.0,
+     "file_mapped": 205.9,
+     "file": 550.9
+    },
+    "vm-1106744e8a27": {
+     "anon": 48.4,
+     "shmem": 0.0,
+     "file_mapped": 205.4,
+     "file": 553.2
+    },
+    "vm-7d5f7f96671a": {
+     "anon": 49.3,
+     "shmem": 0.0,
+     "file_mapped": 205.2,
+     "file": 559.1
+    }
+   },
+   "pager_mib": {},
+   "vms": [
+    "vm-55a2a76b5929",
+    "vm-1106744e8a27",
+    "vm-7d5f7f96671a",
+    "vm-71cb771ecf72"
+   ]
+  },
+  "60s": {
+   "host_mib_per_vm": 37.4,
+   "cgroups": {
+    "vm-55a2a76b5929": {
+     "anon": 48.9,
+     "shmem": 0.0,
+     "file_mapped": 206.8,
+     "file": 551.4
+    },
+    "vm-71cb771ecf72": {
+     "anon": 47.7,
+     "shmem": 0.0,
+     "file_mapped": 207.4,
+     "file": 551.0
+    },
+    "vm-1106744e8a27": {
+     "anon": 48.7,
+     "shmem": 0.0,
+     "file_mapped": 206.8,
+     "file": 553.3
+    },
+    "vm-7d5f7f96671a": {
+     "anon": 49.6,
+     "shmem": 0.0,
+     "file_mapped": 207.9,
+     "file": 559.1
+    }
+   },
+   "pager_mib": {},
+   "vms": [
+    "vm-55a2a76b5929",
+    "vm-1106744e8a27",
+    "vm-7d5f7f96671a",
+    "vm-71cb771ecf72"
+   ]
+  }
+ },
+ "resumed": {
+  "20s": {
+   "host_mib_per_vm": 23.2,
+   "cgroups": {
+    "vm-55a2a76b5929": {
+     "anon": 28.2,
+     "shmem": 0.0,
+     "file_mapped": 127.5,
+     "file": 445.9
+    },
+    "vm-71cb771ecf72": {
+     "anon": 26.5,
+     "shmem": 0.0,
+     "file_mapped": 116.1,
+     "file": 451.5
+    },
+    "vm-1106744e8a27": {
+     "anon": 28.1,
+     "shmem": 0.0,
+     "file_mapped": 128.7,
+     "file": 448.1
+    },
+    "vm-7d5f7f96671a": {
+     "anon": 26.3,
+     "shmem": 0.0,
+     "file_mapped": 115.6,
+     "file": 461.0
+    }
+   },
+   "pager_mib": {},
+   "vms": [
+    "vm-55a2a76b5929",
+    "vm-1106744e8a27",
+    "vm-7d5f7f96671a",
+    "vm-71cb771ecf72"
+   ]
+  },
+  "60s": {
+   "host_mib_per_vm": 24.8,
+   "cgroups": {
+    "vm-55a2a76b5929": {
+     "anon": 31.1,
+     "shmem": 0.0,
+     "file_mapped": 153.4,
+     "file": 451.1
+    },
+    "vm-71cb771ecf72": {
+     "anon": 29.6,
+     "shmem": 0.0,
+     "file_mapped": 142.9,
+     "file": 452.0
+    },
+    "vm-1106744e8a27": {
+     "anon": 31.0,
+     "shmem": 0.0,
+     "file_mapped": 154.2,
+     "file": 448.8
+    },
+    "vm-7d5f7f96671a": {
+     "anon": 29.1,
+     "shmem": 0.0,
+     "file_mapped": 141.8,
+     "file": 465.8
+    }
+   },
+   "pager_mib": {},
+   "vms": [
+    "vm-55a2a76b5929",
+    "vm-1106744e8a27",
+    "vm-7d5f7f96671a",
+    "vm-71cb771ecf72"
+   ]
+  }
+ },
+ "reclaimed": {
+  "20s": {
+   "host_mib_per_vm": 24.8,
+   "cgroups": {
+    "vm-55a2a76b5929": {
+     "anon": 31.9,
+     "shmem": 0.0,
+     "file_mapped": 153.0,
+     "file": 451.1
+    },
+    "vm-71cb771ecf72": {
+     "anon": 29.8,
+     "shmem": 0.0,
+     "file_mapped": 143.3,
+     "file": 452.0
+    },
+    "vm-1106744e8a27": {
+     "anon": 31.9,
+     "shmem": 0.0,
+     "file_mapped": 153.8,
+     "file": 448.8
+    },
+    "vm-7d5f7f96671a": {
+     "anon": 29.8,
+     "shmem": 0.0,
+     "file_mapped": 143.7,
+     "file": 465.8
+    }
+   },
+   "pager_mib": {},
+   "vms": [
+    "vm-55a2a76b5929",
+    "vm-1106744e8a27",
+    "vm-7d5f7f96671a",
+    "vm-71cb771ecf72"
+   ]
+  },
+  "60s": {
+   "host_mib_per_vm": 25.0,
+   "cgroups": {
+    "vm-55a2a76b5929": {
+     "anon": 32.5,
+     "shmem": 0.0,
+     "file_mapped": 152.4,
+     "file": 451.1
+    },
+    "vm-71cb771ecf72": {
+     "anon": 31.5,
+     "shmem": 0.0,
+     "file_mapped": 153.8,
+     "file": 452.0
+    },
+    "vm-1106744e8a27": {
+     "anon": 32.5,
+     "shmem": 0.0,
+     "file_mapped": 153.3,
+     "file": 448.8
+    },
+    "vm-7d5f7f96671a": {
+     "anon": 31.7,
+     "shmem": 0.0,
+     "file_mapped": 154.4,
+     "file": 466.6
+    }
+   },
+   "pager_mib": {},
+   "vms": [
+    "vm-55a2a76b5929",
+    "vm-1106744e8a27",
+    "vm-7d5f7f96671a",
+    "vm-71cb771ecf72"
+   ]
+  }
+ },
+ "advice": {
+  "swaps": "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/swapfile                               file\t\t3145724\t\t0\t\t-1\n/dev/zram0                              partition\t4194300\t\t0\t\t100\n",
+  "first_exec_ms_before": [
+   17.6,
+   20.9,
+   15.3,
+   13.3
+  ],
+  "first_exec_ms_after": [
+   13.6,
+   11.3,
+   10.5,
+   11.9
+  ]
+ }
+}

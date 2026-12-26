@@ -80,7 +80,7 @@ func (r *CreateReq) validate(c Config) error {
 	return validEnv(r.Env)
 }
 
-func (m *Manager) Create(ctx context.Context, r CreateReq) (VM, error) {
+func (m *Manager) Create(ctx context.Context, r CreateReq) (v VM, err error) {
 	if err := r.validate(m.cfg); err != nil {
 		return VM{}, err
 	}
@@ -90,12 +90,35 @@ func (m *Manager) Create(ctx context.Context, r CreateReq) (VM, error) {
 		// A background build must outlive this request.
 		defer m.ensureWarm(context.WithoutCancel(ctx), r.Image, r.Size)
 	}
-	v, err := m.createFrom(ctx, r, warm)
+	op := "create"
+	switch {
+	case r.Snapshot != "":
+		op = "create-snapshot"
+	case warm != "":
+		op = "create-warm"
+	}
+	if warm != "" {
+		defer m.refillSpare(r)
+		if v, ok, err := m.createFromSpare(ctx, r, warm); ok || err != nil {
+			return v, err
+		}
+	}
+	ctx, end := m.startOp(ctx, op)
+	defer func() { end(v.ID, err) }()
+	v, err = m.createFrom(ctx, r, warm)
 	var refused *apiErr
 	if err != nil && warm != "" && !errors.As(err, &refused) { // a quota refusal says nothing about the template
 		os.RemoveAll(warm) // maybe from another Firecracker or kernel: the next create boots cold
 	}
 	return v, err
+}
+
+func (m *Manager) createFromSpare(ctx context.Context, r CreateReq, warm string) (VM, bool, error) {
+	p, err := m.prepareCreate(ctx, r, warm)
+	if err != nil {
+		return VM{}, false, err
+	}
+	return m.takeSpare(ctx, r, p)
 }
 
 // createFrom creates r, restoring the warm template dir if not "". r is validated.
@@ -109,6 +132,7 @@ func (m *Manager) createFrom(ctx context.Context, r CreateReq, warm string) (VM,
 	if err != nil {
 		return VM{}, p.admission(err)
 	}
+	stage(ctx, "alloc", t0)
 	return m.finishCreate(ctx, v, p, time.Since(t0))
 }
 
@@ -194,6 +218,7 @@ func (m *Manager) finishCreateSync(ctx context.Context, v VM, p createPlan, allo
 	if err != nil {
 		return m.failSync(v.ID, err, syncNet)
 	}
+	stage(ctx, "materialize", t1)
 	log.Printf("%s: create alloc=%dms materialize=%dms (%s)", v.ID, allocT.Milliseconds(), time.Since(t1).Milliseconds(), steps)
 	return m.bootNewSync(ctx, v, p.restore, p.env, syncNet)
 }
@@ -222,6 +247,9 @@ func (m *Manager) materialize(v VM, src string, withMem, sameTeam bool) (steps s
 			return steps, err
 		}
 		lap(f)
+	}
+	if withMem {
+		copyWS(src, m.vmDir(v.ID))
 	}
 	err = m.finishDisk(v)
 	lap("grow+chown")
@@ -285,6 +313,7 @@ func (m *Manager) bootNewSync(ctx context.Context, v VM, restore bool, env map[s
 			return m.failSync(v.ID, err, true)
 		}
 	}
+	stage(ctx, "publish", t1)
 	log.Printf("%s: boot=%dms net=%dms", v.ID, t1.Sub(t0).Milliseconds(), time.Since(t1).Milliseconds())
 	return m.initGuest(ctx, v, env, true, restore)
 }
@@ -325,24 +354,25 @@ func (m *Manager) boot(ctx context.Context, v VM, restore bool) (VM, error) {
 
 func (m *Manager) bootWithSync(ctx context.Context, v VM, restore, syncBefore bool) (VM, error) {
 	var err error
+	t := time.Now()
+	if restore {
+		m.prefetchMem(v)
+	}
 	if syncBefore {
 		v, err = m.resetSSHBoot(v.ID)
 		if err != nil {
 			return v, err
 		}
-		if err := m.syncNet(); err != nil { // anti-spoof and quarantine rules are in force before its first frame
-			return v, err
-		}
 	}
-
 	uid, gid := m.ids(v)
 	m.markConntrackDirty(v.IP, v.IPv6, v.PublicIP)
-	if err := addVMNet(m.cfg, m.run, v, uid, gid); err != nil {
+	if err := m.fenceAndWire(ctx, v, uid, gid, syncBefore, t); err != nil {
 		return v, err
 	}
 	root := m.root(v.ID)
 	os.Remove(filepath.Join(root, apiSock))
 	os.Remove(filepath.Join(root, vsockUDS))
+	os.Remove(filepath.Join(m.vmDir(v.ID), pagerPID)) // the last VMM's, gone with it
 	// A new VMM: conns to the last one are stale.
 	closeAgentConns(filepath.Join(root, vsockUDS))
 	if !restore { // a cold boot has no memory base
@@ -356,6 +386,7 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, restore, syncBefore bo
 		delVMNet(m.run, v)
 		return v, err
 	}
+	t = stage(ctx, "vmm", t0)
 	m.mu.Lock()
 	m.dones[v.ID] = done
 	m.mu.Unlock()
@@ -363,14 +394,15 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, restore, syncBefore bo
 		return v, err
 	}
 	go m.watch(v.ID, pid, done)
+	paged := restore && m.startPager(v, root, uid, gid, pid)
 	// Bounded like the guest agent, not by a few seconds: binding the socket is an inode
 	// create in the state dir, which a btrfs commit with GiBs in writeback (a snapshot
 	// just dumped) stalls for longer than that. A dead firecracker still fails at once.
 	err = waitSock(filepath.Join(root, apiSock), done, time.Duration(m.cfg.BootTimeoutS)*time.Second)
-	t1 := time.Now()
+	t1 := stage(ctx, "sock", t)
 	fc := newFC(filepath.Join(root, apiSock))
 	if err == nil && restore {
-		if err = fc.restore(ctx, m.cfg.DiffSnapshots); err == nil {
+		if err = fc.restore(ctx, m.cfg.DiffSnapshots, paged); err == nil {
 			// vmstate is consumed; mem stays: it backs the guest (MAP_PRIVATE) and is the next diff's base.
 			os.Remove(filepath.Join(root, vmstate))
 		}
@@ -382,13 +414,19 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, restore, syncBefore bo
 		delVMNet(m.run, v)
 		return v, err
 	}
+	t = stage(ctx, "load", t1)
 	// The socket wait is where a btrfs commit behind a dump's writeback shows (see writeback.go).
 	log.Printf("%s: boot vmm+sock=%dms load=%dms", v.ID, t1.Sub(t0).Milliseconds(), time.Since(t1).Milliseconds())
 	if err := m.splitVCPUs(v, pid); err != nil {
 		log.Printf("%s: vCPU threads stay with the VMM thread: %v", v.ID, err)
 	}
+	stage(ctx, "vcpus", t)
 	return m.update(v.ID, "", func(x *VM) {
-		x.State, x.HasSnapshot, x.Error, x.DiffOK = Running, false, "", m.cfg.DiffSnapshots
+		x.HasSnapshot, x.Error, x.DiffOK = false, "", m.cfg.DiffSnapshots
+		if x.Spare {
+			return // not running for anybody: see takeSpare
+		}
+		x.State = Running
 		if m.cfg.standaloneReady(*x) {
 			x.SSHPolicyReady = true
 		}
@@ -403,26 +441,28 @@ func (m *Manager) initGuest(ctx context.Context, v VM, env map[string]string, id
 	// The guest is untrusted and may answer health, then hang on the next op.
 	ctx, cancel := context.WithTimeout(ctx, guestInitFactor*time.Duration(m.cfg.BootTimeoutS)*time.Second)
 	defer cancel()
+	m.mu.Lock()
+	done := m.dones[v.ID]
+	m.mu.Unlock()
+	go func() { // a dead VMM's guest never answers: do not wait out the boot timeout
+		select {
+		case <-done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	sock := filepath.Join(m.root(v.ID), vsockUDS)
 	t0 := time.Now()
 	err := waitAgent(ctx, sock, time.Duration(m.cfg.BootTimeoutS)*time.Second)
-	t1 := time.Now()
+	t1 := stage(ctx, "agent", t0)
 	if err == nil && identity {
 		m.reseed(ctx, v, sock)
+		stage(ctx, "reseed", t1)
 	}
 	if err == nil && identity {
-		id := map[string]any{"op": "set_identity", "hostname": v.Name, "ipv4_cidr": v.IP + "/16",
-			"gw": m.cfg.gateway().String(), "mac": v.MAC, "dns": m.cfg.DNS}
-		if !m.cfg.standaloneReady(v) && v.Team != warmTeam {
-			id["defer_ssh_restart"] = true
-		}
-		if v.IPv6 != "" {
-			bits := netip.MustParsePrefix(m.cfg.IPv6Prefix).Bits() // on-link prefix; this VM owns one address
-			id["ipv6_cidr"], id["ipv6_gw"] = fmt.Sprintf("%s/%d", v.IPv6, bits), m.cfg.ipv6Gateway()
-		}
-		_, err = agentCall(ctx, sock, id)
+		_, err = agentCall(ctx, sock, m.identityReq(v))
 	}
-	t2 := time.Now()
+	t2 := stage(ctx, "identity", t1) // reseed included
 	if err == nil && restored {
 		m.syncClock(ctx, sock)
 		if v.DiskGrown {
@@ -436,6 +476,7 @@ func (m *Manager) initGuest(ctx context.Context, v VM, env map[string]string, id
 	if err == nil && len(env) > 0 {
 		_, err = agentCall(ctx, sock, map[string]any{"op": "set_env", "vars": env})
 	}
+	stage(ctx, "clock_env", t2)
 	log.Printf("%s: guest init agent=%dms identity=%dms clock+env=%dms", v.ID, t1.Sub(t0).Milliseconds(), t2.Sub(t1).Milliseconds(), time.Since(t2).Milliseconds())
 	msg := ""
 	if err != nil {
@@ -443,6 +484,20 @@ func (m *Manager) initGuest(ctx context.Context, v VM, env map[string]string, id
 		log.Printf("%s: %v", v.ID, err)
 	}
 	return m.update(v.ID, "", func(x *VM) { x.AgentReady, x.Error = err == nil, msg })
+}
+
+// identityReq is the set_identity op that makes a guest v.
+func (m *Manager) identityReq(v VM) map[string]any {
+	id := map[string]any{"op": "set_identity", "hostname": v.Name, "ipv4_cidr": v.IP + "/16",
+		"gw": m.cfg.gateway().String(), "mac": v.MAC, "dns": m.cfg.DNS}
+	if !m.cfg.standaloneReady(v) && v.Team != warmTeam {
+		id["defer_ssh_restart"] = true
+	}
+	if v.IPv6 != "" {
+		bits := netip.MustParsePrefix(m.cfg.IPv6Prefix).Bits() // on-link prefix; this VM owns one address
+		id["ipv6_cidr"], id["ipv6_gw"] = fmt.Sprintf("%s/%d", v.IPv6, bits), m.cfg.ipv6Gateway()
+	}
+	return id
 }
 
 // reseed mixes 64 fresh host bytes into the guest CRNG before set_identity
@@ -490,7 +545,9 @@ func (m *Manager) stop(ctx context.Context, id, reason string, force bool) (VM, 
 	return m.stopOpts(ctx, id, reason, force, true, false)
 }
 
-func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync, resumeOnBoot bool) (VM, error) {
+func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync, resumeOnBoot bool) (_ VM, err error) {
+	ctx, end := m.startOp(ctx, "stop")
+	defer func() { end(id, err) }()
 	unlock := m.lock(id)
 	defer unlock()
 	v, err := m.get(id)
@@ -607,7 +664,9 @@ func (m *Manager) Start(ctx context.Context, id string, env map[string]string) (
 	return m.startVM(ctx, id, env, nil, false)
 }
 
-func (m *Manager) startVM(ctx context.Context, id string, env map[string]string, ttlS *int, freshBoot bool) (VM, error) {
+func (m *Manager) startVM(ctx context.Context, id string, env map[string]string, ttlS *int, freshBoot bool) (_ VM, err error) {
+	ctx, end := m.startOp(ctx, "resume")
+	defer func() { end(id, err) }()
 	if err := validEnv(env); err != nil {
 		return VM{}, err
 	}
@@ -621,7 +680,6 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 	}
 	m.mu.Lock()
 	old, ok := m.vms[id]
-	var err error
 	var finish func() error // the deferred vm.json write, run after m.mu is released
 	switch {
 	case !ok:
@@ -662,6 +720,9 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 	m.mu.Unlock()
 	if finish != nil {
 		err = finish()
+	} else if m.yieldSpares(err) {
+		unlock()
+		return m.startVM(ctx, id, env, ttlS, freshBoot)
 	}
 	if err != nil {
 		return VM{}, err
@@ -686,6 +747,7 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 		restore = false
 		v, err = m.boot(ctx, v, false)
 	}
+	t0 := time.Now()
 	if err == nil {
 		if v.SSHPolicyReady {
 			err = m.syncNet()
@@ -696,6 +758,7 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 	if err != nil {
 		return m.fail(id, err)
 	}
+	stage(ctx, "publish", t0)
 	return m.initGuest(ctx, v, env, false, restore)
 }
 
@@ -709,7 +772,13 @@ func (m *Manager) fork(ctx context.Context, id, name, team string, labels map[st
 	return m.forkOpts(ctx, id, name, team, labels, nil, pending, false)
 }
 
-func (m *Manager) forkOpts(ctx context.Context, id, name, team string, labels map[string]string, ttlS *int, pending, reprovisionSSH bool) (VM, error) {
+func (m *Manager) forkOpts(ctx context.Context, id, name, team string, labels map[string]string, ttlS *int, pending, reprovisionSSH bool) (c VM, err error) {
+	op := "fork"
+	if pending {
+		op = "fork-prepare"
+	}
+	ctx, end := m.startOp(ctx, op)
+	defer func() { end(c.ID, err) }()
 	if name != "" && !reName.MatchString(name) {
 		return VM{}, errf(400, "invalid name")
 	}
@@ -739,7 +808,7 @@ func (m *Manager) forkOpts(ctx context.Context, id, name, team string, labels ma
 	if err = m.checkFloor(uint64(p.MemMiB) << 20); err != nil {
 		return VM{}, err
 	}
-	c, err := m.alloc(base, Forking)
+	c, err = m.alloc(base, Forking)
 	if err != nil {
 		return VM{}, err
 	}
@@ -761,24 +830,29 @@ func (m *Manager) forkOpts(ctx context.Context, id, name, team string, labels ma
 	if m.freezeGate != nil {
 		m.freezeGate(id)
 	}
-	t1 := time.Now()
+	t1 := stage(ctx, "alloc", t0)
 	withMem, err := m.freeze(ctx, p, m.root(c.ID), reprovisionSSH)
+	if withMem {
+		copyWS(m.vmDir(p.ID), m.vmDir(c.ID))
+	}
 	unlockP()
-	t2 := time.Now()
+	t2 := stage(ctx, "freeze", t1)
 	if err == nil {
 		err = m.finishDisk(c)
 	}
+	t3 := stage(ctx, "chown", t2)
 	if err != nil {
 		return m.fail(c.ID, err)
 	}
 	if pending {
 		c, err = m.update(c.ID, "", func(x *VM) { x.CopyReady, x.HasSnapshot = true, withMem })
+		stage(ctx, "durable", t3)
 		if err == nil && withMem {
 			m.startSyncSnapshot(c.ID)
 		}
 		return c, err
 	}
-	t3, cid := time.Now(), c.ID
+	cid := c.ID
 	c, err = m.bootNew(ctx, c, withMem, nil)
 	log.Printf("%s: fork of %s alloc=%dms freeze=%dms disk=%dms boot+init=%dms", cid, p.ID, t1.Sub(t0).Milliseconds(),
 		t2.Sub(t1).Milliseconds(), t3.Sub(t2).Milliseconds(), time.Since(t3).Milliseconds())
@@ -837,7 +911,9 @@ func sameForkParent(a, b VM) bool {
 // boots it from the reflinked disk, so nothing the parent held in RAM (team secrets of
 // a run the child must not inherit) reaches the child. The discard happens before the
 // copy is authorized: a failed removal leaves it pending.
-func (m *Manager) releaseCopy(ctx context.Context, id string, env map[string]string, freshBoot bool) (VM, error) {
+func (m *Manager) releaseCopy(ctx context.Context, id string, env map[string]string, freshBoot bool) (_ VM, err error) {
+	ctx, end := m.startOp(ctx, "fork-release")
+	defer func() { end(id, err) }()
 	if err := validEnv(env); err != nil {
 		return VM{}, err
 	}
@@ -856,6 +932,11 @@ func (m *Manager) releaseCopy(ctx context.Context, id string, env map[string]str
 	m.mu.Lock()
 	err = m.quotaLocked(v.Team, Size{v.VCPU, v.MemMiB, v.DiskGiB}, v.ID)
 	m.mu.Unlock()
+	if m.yieldSpares(err) {
+		m.mu.Lock()
+		err = m.quotaLocked(v.Team, Size{v.VCPU, v.MemMiB, v.DiskGiB}, v.ID)
+		m.mu.Unlock()
+	}
 	if err != nil {
 		return VM{}, err
 	}

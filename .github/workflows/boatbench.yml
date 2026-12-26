@@ -23,9 +23,9 @@ on:
         type: number
         default: 2
       sides:
-        description: "pandaos, boatdev or both"
+        description: "pandaos, boatdev, both, ab (base_ref against this ref, lifecycle b, on one runner), or mem (membench.py: guest memory backings)"
         type: choice
-        options: [both, pandaos, boatdev]
+        options: [both, pandaos, boatdev, ab, mem]
         default: both
       presets:
         description: "boatd presets (bench/boatbench/presets.json), comma-separated: one pandaos job each"
@@ -35,11 +35,35 @@ on:
         description: 'JSON merged over the bench boatd.json and the preset, e.g. {"diskCache":"Writeback"}. Printed in the report'
         type: string
         default: "{}"
+      base_ref:
+        description: "sides=ab: the commit or branch to compare this ref with"
+        type: string
+        default: "main"
+      guest_base_ref:
+        description: "sides=ab or mem: build the base side's guest image from this ref (empty: both sides use this ref's image)"
+        type: string
+        default: ""
+      ab_settle:
+        description: "sides=ab: idle seconds before each VM sample, on both sides (0: back to back)"
+        type: number
+        default: 6
+      ab_only:
+        description: "sides=ab: workloads of each VM sample (b lifecycle, d disk, ...)"
+        type: string
+        default: "b"
+      ab_idle_vms:
+        description: "sides=ab: also measure the host RAM of this many idle VMs (idleram.py)"
+        type: number
+        default: 0
+      ab_rounds:
+        description: "sides=ab: base/head rounds, `repeats` fresh VMs per side each"
+        type: number
+        default: 3
 
 permissions: {}
 
-concurrency:
-  group: boatbench
+concurrency: # a newer waiting run replaces an older one: branches must not share a queue (boat.dev runs do)
+  group: boatbench-${{ (inputs.sides == 'ab' || inputs.sides == 'mem') && github.ref || 'shared' }}
   cancel-in-progress: false
 
 jobs:
@@ -56,8 +80,23 @@ jobs:
           python3 bench/boatbench/test_boatbench.py
           python3 bench/boatbench/test_boatdev.py
           python3 bench/boatbench/test_stack_config.py
+          (cd bench/boatbench && python3 test_ab.py)
           python3 bench/boatbench/cost_tables.py >/dev/null
           bash -n bench/boatbench/stack.sh bench/boatbench/run-on-server.sh
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: components/boat/boatd/go.mod
+          cache: false
+      - name: Linux-only boatd tests (the nix sandbox may lack userfaultfd)
+        run: cd components/boat/boatd && go test -count=20 -timeout 5m -run 'TestPager|Hot|Resident|SetPages' . && go test -v -race -timeout 2m -run 'TestPager(Serves|UnderLoad)' .
+      - name: The pager's jail (needs root)
+        run: |
+          cd components/boat/boatd
+          for cgo in 0 1; do
+            CGO_ENABLED=$cgo go test -c -o "$RUNNER_TEMP/boatd.test" .
+            sudo "$RUNNER_TEMP/boatd.test" -test.v -test.count=5 -test.run TestPagerIsLockedUp | tee "$RUNNER_TEMP/jail.txt"
+            [ "$(grep -c '^--- PASS' "$RUNNER_TEMP/jail.txt")" = 5 ]
+          done
       - id: plan
         name: Preset matrix
         env:
@@ -73,7 +112,7 @@ jobs:
   pandaos:
     name: pandaos ${{ matrix.preset }} (Firecracker on GitHub KVM runner)
     needs: unit
-    if: inputs.sides != 'boatdev'
+    if: inputs.sides == 'both' || inputs.sides == 'pandaos'
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -192,10 +231,158 @@ jobs:
             hw.txt
           if-no-files-found: warn
 
+  # Before/after on ONE runner: base and head alternate, each round on a fresh stack
+  # (own state, own boatd), so a slow phase of the shared runner hits both sides.
+  ab:
+    name: ${{ inputs.sides }} ${{ matrix.preset }} (one KVM runner)
+    needs: unit
+    if: inputs.sides == 'ab' || inputs.sides == 'mem'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: ${{ fromJSON(needs.unit.outputs.presets) }}
+    env:
+      OUT: /mnt/guest-out
+      BOATBENCH_PRESET: ${{ matrix.preset }}
+      BOATBENCH_BOATD_OPTIONS: ${{ inputs.boatd_options }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.base_ref }}
+          path: .base
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: inputs.guest_base_ref != ''
+        with:
+          ref: ${{ inputs.guest_base_ref }}
+          path: .guest-base
+      - name: Free disk space, docker on /mnt
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo systemctl stop docker docker.socket
+          echo '{"data-root": "/mnt/docker"}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl start docker
+          sudo mkdir -p "$OUT" && sudo chown "$(id -u):$(id -g)" "$OUT"
+          df -h / /mnt
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      # Slim-only key, shared with the slim jobs in boat-e2e.yml (the full image has its own key).
+      - name: Restore guest image
+        id: guest
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            /mnt/guest-out/vmlinux
+            /mnt/guest-out/rootfs-slim.ext4.zst
+            /mnt/guest-out/size-*.txt
+            /mnt/guest-out/manifest-*.txt
+          key: boat-guest-slim-${{ hashFiles('components/boat/guest/Dockerfile', 'components/boat/guest/build.sh', 'components/boat/guest/kernel/**', 'components/boat/guest/rootfs/**', 'components/boat/guest/rootfs-full/**', 'components/boat/guest/agent/boat*.py', 'components/boat/guest/ssh-authorize.py', 'components/boat/cli/**') }}
+      - name: Build the slim guest image (no cache for this source yet)
+        if: steps.guest.outputs.cache-hit != 'true'
+        run: |
+          components/boat/guest/build.sh kernel
+          components/boat/guest/build.sh rootfs slim
+      - name: Build the base side's slim guest image (guest_base_ref)
+        if: inputs.guest_base_ref != ''
+        run: |
+          sudo mkdir -p /mnt/guest-base && sudo chown "$(id -u):$(id -g)" /mnt/guest-base
+          export OUT=/mnt/guest-base COMPRESS=0
+          .guest-base/components/boat/guest/build.sh kernel
+          .guest-base/components/boat/guest/build.sh rootfs slim
+          echo "GUEST_BASE=$OUT" >>"$GITHUB_ENV"
+      - name: Unpack guest image
+        run: |
+          [ -f "$OUT/rootfs-slim.ext4" ] || zstd -q -d -f "$OUT/rootfs-slim.ext4.zst"
+          ls -l "$OUT"
+          docker system prune -af >/dev/null || true
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: components/boat/boatd/go.mod
+          cache: false
+      - name: Base and head in turn (workload b)
+        if: inputs.sides == 'ab'
+        env:
+          SETTLE: ${{ inputs.ab_settle }}
+          AB_ONLY: ${{ inputs.ab_only }}
+          IDLE_VMS: ${{ inputs.ab_idle_vms }}
+          REPEATS: ${{ inputs.repeats }}
+          ROUNDS: ${{ inputs.ab_rounds }}
+          BOATBENCH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          lscpu | grep -E 'Model name|^CPU\(s\)' | tee hw.txt; free -m | tee -a hw.txt
+          command -v conntrack || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq conntrack >/dev/null  # as on a real host
+          mkdir -p results/base results/head
+          if [ "$IDLE_VMS" != 0 ] && sudo modprobe zram; then # as on a PandaOS host
+            z=$(sudo zramctl --find --size 4G --algorithm zstd) && sudo mkswap -q "$z" && sudo swapon -p 100 "$z"
+          fi
+          swapon --show || true
+          { git -C .base rev-parse HEAD; git rev-parse HEAD; } | tee results/commits.txt
+          one() { # side source-tree round
+            export BENCH_WORK=/mnt/bb-$1 BENCH_STATE=/var/lib/bb-$1
+            local rc=0 guest=$OUT
+            [ "$1" = head ] || guest=${GUEST_BASE:-$OUT}
+            "$2/bench/boatbench/stack.sh" up "$guest" || rc=$?
+            if [ "$rc" = 0 ]; then
+              (set -a; . "$BENCH_WORK/env"; set +a
+               python3 bench/boatbench/boatbench.py run --driver pandaos --repeats "$REPEATS" --settle "$SETTLE" --only "$AB_ONLY" --out "results/$1" || exit
+               [ "$IDLE_VMS" = 0 ] || python3 bench/boatbench/idleram.py "$IDLE_VMS" "results/$1/idleram-r$3.json") || rc=$?
+            fi
+            sudo cp "$BENCH_WORK/boatd.log" "results/$1/r$3-boatd.log"; cp "$BENCH_WORK/api.log" "results/$1/r$3-api.log" || true
+            sudo chown "$(id -u)" "results/$1/r$3-boatd.log"
+            "$2/bench/boatbench/stack.sh" down
+            sudo rm -rf "$BENCH_WORK/state.img" "$BENCH_WORK/api" "$BENCH_WORK/run"
+            return "$rc"
+          }
+          for i in $(seq "$ROUNDS"); do
+            if [ $((i % 2)) = 1 ]; then one base "$PWD/.base" "$i"; one head "$PWD" "$i"
+            else one head "$PWD" "$i"; one base "$PWD/.base" "$i"; fi
+          done
+      - name: Guest memory backings (membench.py)
+        if: inputs.sides == 'mem'
+        env:
+          REPEATS: ${{ inputs.repeats }}
+          BENCH_WORK: /mnt/bb-mem
+          BENCH_STATE: /var/lib/bb-mem
+          BOATBENCH_BOATD_OPTIONS: '{"warmSpares": 0, "uffdRestore": false}'
+        run: |
+          set -o pipefail
+          mkdir -p results
+          lscpu | grep -E 'Model name|^CPU\(s\)' | tee hw.txt; uname -r | tee -a hw.txt; free -m | tee -a hw.txt
+          for guest in "$OUT" ${GUEST_BASE:+"$GUEST_BASE"}; do
+            name=membench-$(basename "$guest") # membench-guest-out: this ref's image
+            bench/boatbench/stack.sh up "$guest"
+            t=$BENCH_STATE/warm/slim@default
+            for _ in $(seq 60); do sudo test -s "$t/mem.ws" && break; sleep 1; done
+            sudo test -s "$t/mem.ws"
+            { echo "### $name"; sudo python3 bench/boatbench/membench.py "$t" "$BENCH_WORK/dl/firecracker" "results/$name.json" "$REPEATS"; } | tee "results/$name.md"
+            cat "results/$name.md" >>"$GITHUB_STEP_SUMMARY"
+            bench/boatbench/stack.sh down
+          done
+      - name: Report
+        if: always() && inputs.sides == 'ab'
+        run: python3 bench/boatbench/ab.py --base results/base --head results/head --out results/ab.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: boatbench-${{ inputs.sides }}-${{ matrix.preset }}
+          path: |
+            results/
+            hw.txt
+          if-no-files-found: warn
+
   boatdev:
     name: boatdev (boat.dev public API)
     needs: unit
-    if: inputs.sides != 'pandaos'
+    if: inputs.sides == 'both' || inputs.sides == 'boatdev'
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -230,7 +417,7 @@ jobs:
   report:
     name: report
     needs: [unit, pandaos, boatdev]
-    if: ${{ always() && needs.unit.result == 'success' }}
+    if: ${{ always() && needs.unit.result == 'success' && inputs.sides != 'ab' && inputs.sides != 'mem' }}
     permissions:
       contents: read
     runs-on: ubuntu-latest

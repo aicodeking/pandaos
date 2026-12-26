@@ -1,0 +1,163 @@
+{
+ "created": {
+  "20s": {
+   "host_mib_per_vm": 349.0,
+   "cgroups": {
+    "vm-ff021ba8cb89": {
+     "anon": 436.6,
+     "shmem": 0.0,
+     "file_mapped": 0.0,
+     "file": 499.5
+    },
+    "vm-246effad95bb": {
+     "anon": 439.3,
+     "shmem": 0.0,
+     "file_mapped": 0.0,
+     "file": 500.5
+    }
+   },
+   "pager_mib": {},
+   "vms": [
+    "vm-ff021ba8cb89",
+    "vm-246effad95bb"
+   ]
+  },
+  "60s": {
+   "host_mib_per_vm": 349.4,
+   "cgroups": {
+    "vm-ff021ba8cb89": {
+     "anon": 436.6,
+     "shmem": 0.0,
+     "file_mapped": 0.0,
+     "file": 499.8
+    },
+    "vm-246effad95bb": {
+     "anon": 439.3,
+     "shmem": 0.0,
+     "file_mapped": 0.0,
+     "file": 500.6
+    }
+   },
+   "pager_mib": {},
+   "vms": [
+    "vm-ff021ba8cb89",
+    "vm-246effad95bb"
+   ]
+  }
+ },
+ "resumed": {
+  "20s": {
+   "host_mib_per_vm": 107.4,
+   "cgroups": {
+    "vm-ff021ba8cb89": {
+     "anon": 150.0,
+     "shmem": 0.0,
+     "file_mapped": 1.4,
+     "file": 961.9
+    },
+    "vm-246effad95bb": {
+     "anon": 153.5,
+     "shmem": 0.0,
+     "file_mapped": 1.2,
+     "file": 960.2
+    }
+   },
+   "pager_mib": {
+    "vm-ff021ba8cb89": 2.1,
+    "vm-246effad95bb": 2.0
+   },
+   "vms": [
+    "vm-ff021ba8cb89",
+    "vm-246effad95bb"
+   ]
+  },
+  "60s": {
+   "host_mib_per_vm": 95.4,
+   "cgroups": {
+    "vm-ff021ba8cb89": {
+     "anon": 187.4,
+     "shmem": 0.0,
+     "file_mapped": 59.9,
+     "file": 961.9
+    },
+    "vm-246effad95bb": {
+     "anon": 192.9,
+     "shmem": 0.0,
+     "file_mapped": 62.3,
+     "file": 960.3
+    }
+   },
+   "pager_mib": {
+    "vm-ff021ba8cb89": 2.5,
+    "vm-246effad95bb": 2.4
+   },
+   "vms": [
+    "vm-ff021ba8cb89",
+    "vm-246effad95bb"
+   ]
+  }
+ },
+ "reclaimed": {
+  "20s": {
+   "host_mib_per_vm": -2.4,
+   "cgroups": {
+    "vm-ff021ba8cb89": {
+     "anon": 31.2,
+     "shmem": 0.0,
+     "file_mapped": 60.8,
+     "file": 962.0
+    },
+    "vm-246effad95bb": {
+     "anon": 52.2,
+     "shmem": 0.0,
+     "file_mapped": 63.3,
+     "file": 960.2
+    }
+   },
+   "pager_mib": {
+    "vm-ff021ba8cb89": 0.8,
+    "vm-246effad95bb": 0.8
+   },
+   "vms": [
+    "vm-ff021ba8cb89",
+    "vm-246effad95bb"
+   ]
+  },
+  "60s": {
+   "host_mib_per_vm": -2.5,
+   "cgroups": {
+    "vm-ff021ba8cb89": {
+     "anon": 35.2,
+     "shmem": 0.0,
+     "file_mapped": 60.9,
+     "file": 962.0
+    },
+    "vm-246effad95bb": {
+     "anon": 55.7,
+     "shmem": 0.0,
+     "file_mapped": 63.5,
+     "file": 960.2
+    }
+   },
+   "pager_mib": {
+    "vm-ff021ba8cb89": 0.8,
+    "vm-246effad95bb": 0.8
+   },
+   "vms": [
+    "vm-ff021ba8cb89",
+    "vm-246effad95bb"
+   ]
+  }
+ },
+ "advice": {
+  "swaps": "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/swapfile                               file\t\t3145724\t\t0\t\t-1\n/dev/zram0                              partition\t4194300\t\t309404\t\t100\n",
+  "first_exec_ms_before": [
+   7.2,
+   5.6
+  ],
+  "first_exec_ms_after": [
+   32.7,
+   28.0
+  ]
+ }
+}

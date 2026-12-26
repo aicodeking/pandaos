@@ -220,7 +220,9 @@ func (m *Manager) forgetDeleted(v VM) {
 	delete(m.dones, id)
 	delete(m.active, id)
 	m.mu.Unlock()
-	m.ev.publish(Event{Type: "vm.deleted", VMID: id, Team: v.Team, Size: v.Size})
+	if !v.Spare { // nobody ever saw it
+		m.ev.publish(Event{Type: "vm.deleted", VMID: id, Team: v.Team, Size: v.Size})
+	}
 }
 
 // deleteFailed handles a dir that could not be removed: the VM goes to the terminal

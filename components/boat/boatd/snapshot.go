@@ -40,7 +40,9 @@ func (m *Manager) takeSnapshot(ctx context.Context, v VM, fsync bool) (VM, error
 	if err != nil {
 		return v, err
 	}
+	t0 := time.Now()
 	nv, err := m.installSnapshot(v, diff, fsync)
+	stage(ctx, "dump.install", t0)
 	if err != nil {
 		m.setMemLimits(v)
 	}
@@ -54,7 +56,7 @@ func (m *Manager) dumpSnapshot(ctx context.Context, v VM, fsync bool) (bool, uin
 	root := m.root(v.ID)
 	t0 := time.Now()
 	m.guestSync(ctx, v)
-	t1 := time.Now()
+	t1 := stage(ctx, "dump.guestsync", t0)
 	releaseDump, err := m.acquireDumpSlot(ctx)
 	if err != nil {
 		return false, 0, err
@@ -64,7 +66,7 @@ func (m *Manager) dumpSnapshot(ctx context.Context, v VM, fsync bool) (bool, uin
 	if err := fc.pause(ctx); err != nil {
 		return false, 0, err
 	}
-	t2 := time.Now()
+	t2 := stage(ctx, "dump.pause", t1)
 	diff := m.cfg.DiffSnapshots && v.DiffOK
 	noCompress(root) // a VM from before makeStoreDir set it
 	os.Remove(filepath.Join(root, memNew))
@@ -72,6 +74,7 @@ func (m *Manager) dumpSnapshot(ctx context.Context, v VM, fsync bool) (bool, uin
 	memPath, typ := memNew, "Full"
 	if diff {
 		memPath, typ = snapDiff, "Diff"
+		m.cloneAhead(v)
 	}
 	stopWB := func() {}
 	if !fsync {
@@ -87,6 +90,7 @@ func (m *Manager) dumpSnapshot(ctx context.Context, v VM, fsync bool) (bool, uin
 		m.failSnapshot(v)
 		return false, 0, err
 	}
+	stage(ctx, "dump.write", t2)
 	written := allocatedBytes(filepath.Join(root, snapDiff)) + allocatedBytes(filepath.Join(root, memNew))
 	log.Printf("%s: snapshot (%s) sync=%dms pause=%dms write=%dms written=%dMiB", v.ID, map[bool]string{true: "diff", false: "full"}[diff],
 		t1.Sub(t0).Milliseconds(), t2.Sub(t1).Milliseconds(), time.Since(t2).Milliseconds(), written>>20)
@@ -96,6 +100,7 @@ func (m *Manager) dumpSnapshot(ctx context.Context, v VM, fsync bool) (bool, uin
 // failSnapshot drops a partial snapshot. Firecracker may have cleared its dirty
 // bitmap: only a full snapshot is safe next.
 func (m *Manager) failSnapshot(v VM) VM {
+	m.clonedAhead(v.ID) // it writes to memStage
 	root := m.root(v.ID)
 	for _, f := range []string{snapDiff, memNew, snapState} {
 		os.Remove(filepath.Join(root, f))
@@ -111,10 +116,13 @@ func (m *Manager) failSnapshot(v VM) VM {
 func (m *Manager) installSnapshot(v VM, diff, diffSynced bool) (VM, error) {
 	root, stage := m.root(v.ID), filepath.Join(m.vmDir(v.ID), memStage)
 	t0 := time.Now()
-	os.Remove(stage)
+	cloned := m.clonedAhead(v.ID)
+	if !cloned {
+		os.Remove(stage)
+	}
 	var err error
 	if diff {
-		err = m.mergeDiff(v, filepath.Join(root, snapDiff), stage, diffSynced)
+		err = m.mergeDiff(v, filepath.Join(root, snapDiff), stage, diffSynced, cloned)
 	} else {
 		err = os.Rename(filepath.Join(root, memNew), stage) // out of the VMM's reach; a planted link fails below
 	}
@@ -147,20 +155,51 @@ func replaceMem(stage, mem string) error {
 	return os.Rename(stage, mem)
 }
 
+// cloneAhead starts mergeDiff's clone of root/mem while Firecracker still writes the diff:
+// the file is immutable, and after a few merges it has thousands of extents (70-100 ms).
+// Only where a clone is sure to be a reflink: a copy would fight the dump for the disk.
+func (m *Manager) cloneAhead(v VM) {
+	base, stage := filepath.Join(m.root(v.ID), memFile), filepath.Join(m.vmDir(v.ID), memStage)
+	if !m.cloneEarly || !exists(base) {
+		return
+	}
+	os.Remove(stage)
+	done := make(chan error, 1)
+	m.mu.Lock()
+	if m.memClones == nil {
+		m.memClones = map[string]chan error{}
+	}
+	m.memClones[v.ID] = done
+	m.mu.Unlock()
+	go func() { done <- m.cp(base, stage) }()
+}
+
+// clonedAhead waits for cloneAhead's clone and reports whether memStage is one.
+func (m *Manager) clonedAhead(id string) bool {
+	m.mu.Lock()
+	done := m.memClones[id]
+	delete(m.memClones, id)
+	m.mu.Unlock()
+	return done != nil && <-done == nil
+}
+
 // mergeDiff makes dst the VM's full memory: the data extents of the sparse
-// diff on a reflink copy of root/mem. Without a base (first snapshot since a
+// diff on a reflink copy of root/mem (cloned: dst is that copy). Without a base (first snapshot since a
 // cold boot) the holes are all zeros, so the diff already is the full memory.
-func (m *Manager) mergeDiff(v VM, diff, dst string, diffSynced bool) error {
+func (m *Manager) mergeDiff(v VM, diff, dst string, diffSynced, cloned bool) error {
 	base := filepath.Join(m.root(v.ID), memFile)
 	if !exists(base) {
+		saveWS(m.vmDir(v.ID), nil, nil) // of an earlier boot; and what was just dumped is in the page cache
 		if err := os.Rename(diff, dst); err != nil {
 			return err
 		}
 		return truncateJail(dst, int64(v.MemMiB)<<20)
 	}
 	t0 := time.Now()
-	if err := m.cp(base, dst); err != nil {
-		return err
+	if !cloned {
+		if err := m.cp(base, dst); err != nil {
+			return err
+		}
 	}
 	if err := os.Chmod(dst, 0o600); err != nil { // the sealed base's mode came along
 		return err
@@ -183,7 +222,20 @@ func (m *Manager) mergeDiff(v VM, diff, dst string, diffSynced bool) error {
 		}
 	}
 	t2 := time.Now()
-	err := m.copyExtents(diff, dst)
+	copied, err := copyExtentsPaced(diff, dst, m.paceDumpCopy)
+	if err == nil {
+		need := touchedRanges(base)
+		if m.pagerOf(v.ID) != 0 { // it logs what the guest really asked for
+			need = readWS(m.vmDir(v.ID)).Need
+			around := int64(wsPage)
+			if len(need) == 0 { // the first resume of a cold boot: keep all that the pager copied
+				around = pagerCluster
+			}
+			need = append(need, m.pagerFaults(v.ID, around)...)
+		}
+		saveWS(m.vmDir(v.ID), need, copied)
+		m.keepHot(v.ID, base, diff, dst, copied)
+	}
 	log.Printf("%s: merge reflink=%dms flush=%dms copy=%dms", v.ID, t1.Sub(t0).Milliseconds(), t2.Sub(t1).Milliseconds(), time.Since(t2).Milliseconds())
 	return err
 }
@@ -223,27 +275,24 @@ func (m *Manager) copyMem(src, dst string, sameTeam bool) error {
 
 // copyExtents overlays the data regions of src on dst.
 func copyExtents(src, dst string) error {
-	return copyExtentsPaced(src, dst, nil)
+	_, err := copyExtentsPaced(src, dst, nil)
+	return err
 }
 
-func (m *Manager) copyExtents(src, dst string) error {
-	return copyExtentsPaced(src, dst, m.paceDumpCopy)
-}
-
-func copyExtentsPaced(src, dst string, pace func(int64)) error {
+func copyExtentsPaced(src, dst string, pace func(int64)) ([]pageRange, error) {
 	in, err := openJail(src, os.O_RDONLY)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer in.Close()
 	out, err := openJail(dst, os.O_WRONLY)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer out.Close()
 	st, err := in.Stat()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	return copyDataPaced(in, out, st.Size(), true, pace)
 }
@@ -505,6 +554,7 @@ func (m *Manager) freeze(ctx context.Context, v VM, dst string, reprovisionSSH b
 	// (reprovisionSSH), use the transient SSH-only pause-fence so live parent
 	// sessions stay in routes.json and installSSHPolicy takes the rotate-token
 	// fast path with 0 full nft reloads. Unready VMs always take full quarantine.
+	tf := time.Now()
 	pauseFence := reprovisionSSH && v.SSHPolicyReady && len(v.sshConfig) > 0 && v.sshHelperDigest != ""
 	if pauseFence {
 		if err := m.quarantineSSHPause(v); err != nil {
@@ -515,6 +565,7 @@ func (m *Manager) freeze(ctx context.Context, v VM, dst string, reprovisionSSH b
 			return false, err
 		}
 	}
+	stage(ctx, "freeze.fence", tf)
 	diff, generation, err := m.dumpSnapshot(ctx, v, false)
 	t0 := time.Now()
 	if err == nil {
@@ -523,8 +574,9 @@ func (m *Manager) freeze(ctx context.Context, v VM, dst string, reprovisionSSH b
 			m.failSnapshot(v)
 		}
 	}
-	t1 := time.Now()
+	t1 := stage(ctx, "freeze.disk", t0)
 	rerr := resumeAfterSnapshot(context.WithoutCancel(ctx), newFC(filepath.Join(root, apiSock)))
+	tr := stage(ctx, "freeze.resume", t1)
 	resumeFailed := rerr != nil
 	if resumeFailed && pauseFence {
 		if qerr := m.quarantineSSH(v); qerr != nil {
@@ -534,6 +586,7 @@ func (m *Manager) freeze(ctx context.Context, v VM, dst string, reprovisionSSH b
 	if rerr == nil && !reprovisionSSH {
 		rerr = m.restoreSSHAfterPause(context.WithoutCancel(ctx), v)
 	}
+	tr = stage(ctx, "freeze.unfence", tr)
 	if rerr != nil {
 		log.Printf("%s: resume after snapshot: %v", v.ID, rerr)
 		if err == nil {
@@ -554,6 +607,7 @@ func (m *Manager) freeze(ctx context.Context, v VM, dst string, reprovisionSSH b
 	}
 	// The rest is immutable (root/mem is only ever renamed over): no need to stay paused.
 	_, err = m.installSnapshot(v, diff, false)
+	tr = stage(ctx, "freeze.install", tr)
 	if err == nil {
 		err = m.cp(filepath.Join(root, kernFile), filepath.Join(dst, kernFile))
 	}
@@ -564,6 +618,7 @@ func (m *Manager) freeze(ctx context.Context, v VM, dst string, reprovisionSSH b
 		err = m.cp(filepath.Join(root, snapState), filepath.Join(dst, vmstate)) // VM dirs may be subvolumes: no rename
 	}
 	os.Remove(filepath.Join(root, snapState))
+	stage(ctx, "freeze.copy", tr)
 	go m.settleAfterDump(v, generation)
 	log.Printf("%s: freeze disk=%dms rest=%dms", v.ID, t1.Sub(t0).Milliseconds(), time.Since(t1).Milliseconds())
 	return err == nil, err
@@ -579,7 +634,11 @@ func resumeAfterSnapshot(ctx context.Context, fc *fcClient) error {
 		if err == nil {
 			return nil
 		}
-		time.Sleep(d)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(d):
+		}
 		err = fc.resume(ctx)
 	}
 	return err
@@ -605,7 +664,9 @@ func (m *Manager) createSnapshot(ctx context.Context, vmID, name string, pending
 	return m.createSnapshotOpts(ctx, vmID, name, pending, false)
 }
 
-func (m *Manager) createSnapshotOpts(ctx context.Context, vmID, name string, pending, reprovisionSSH bool) (Snapshot, error) {
+func (m *Manager) createSnapshotOpts(ctx context.Context, vmID, name string, pending, reprovisionSSH bool) (_ Snapshot, err error) {
+	ctx, end := m.startOp(ctx, "snapshot")
+	defer func() { end(vmID, err) }()
 	if len(name) > 128 {
 		return Snapshot{}, errf(400, "name too long")
 	}
@@ -642,6 +703,9 @@ func (m *Manager) createSnapshotOpts(ctx context.Context, vmID, name string, pen
 	}
 	dir := m.snapDir(s.ID)
 	s.HasMem, err = m.freeze(ctx, v, dir, reprovisionSSH)
+	if s.HasMem {
+		copyWS(m.vmDir(v.ID), dir)
+	}
 	s.Unsynced = s.HasMem
 	if err == nil {
 		// No fsync here: 3-4 s behind a dump in writeback. syncSaved persists it.
@@ -736,6 +800,14 @@ type reservation struct {
 }
 
 func (m *Manager) reserve(team string, snaps int, bytes int64) (*reservation, error) {
+	r, err := m.tryReserve(team, snaps, bytes)
+	if err != nil && m.yieldSpares(err) {
+		return m.tryReserve(team, snaps, bytes)
+	}
+	return r, err
+}
+
+func (m *Manager) tryReserve(team string, snaps int, bytes int64) (*reservation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.storageQuotaLocked(team, 0, snaps, bytes); err != nil {
@@ -1041,7 +1113,9 @@ func (m *Manager) storage() (map[string]*teamStorage, diskSpace) {
 	}
 	vms := make([]VM, 0, len(m.vms))
 	for _, v := range m.vms {
-		vms = append(vms, v)
+		if !v.Spare {
+			vms = append(vms, v)
+		}
 	}
 	snaps := make([]Snapshot, 0, len(m.snaps))
 	for _, s := range m.snaps {

@@ -73,6 +73,7 @@ type VM struct {
 	ParentID     string            `json:"parent_id,omitempty"`
 	PendingCopy  bool              `json:"pending_copy,omitempty"`
 	CopyReady    bool              `json:"copy_ready,omitempty"`
+	Spare        bool              `json:"spare,omitempty"` // a pre-restored VM nobody owns yet (spare.go); always PendingCopy too
 	FromSnapshot string            `json:"from_snapshot,omitempty"`
 	CreatedAt    time.Time         `json:"created_at"`
 	StartedAt    *time.Time        `json:"started_at,omitempty"`
