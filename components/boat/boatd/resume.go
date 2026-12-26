@@ -209,7 +209,7 @@ func (m *Manager) bringUp(ctx context.Context, v VM, env map[string]string, rest
 		var refused *fcRefused
 		isRefused := errors.As(err, &refused)
 		if !(died || isRefused && t.paged) || try == loadTries || ctx.Err() != nil {
-			if isRefused {
+			if isRefused && !t.paged {
 				return nv, err // the VMM said no to the file: another try gets the same answer
 			}
 			return nv, &resumeErr{true, err}

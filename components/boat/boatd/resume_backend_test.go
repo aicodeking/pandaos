@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -57,6 +58,40 @@ func TestRefusedPagedLoadFallsBackToTheFile(t *testing.T) {
 	}
 	if !h.fcOf(t, m, id).called("backend File") {
 		t.Fatal("the VM runs from a paged load")
+	}
+	keepsData(t, m, id)
+	noLeaks(t, m, h)
+}
+
+// The client hangs up after the refusal: nothing is loaded again for it, and the memory, which
+// the file backend was never asked to load, stays in place for the next start.
+func TestRefusedPagedLoadWithoutAClientKeepsTheMemory(t *testing.T) {
+	m, h, id := pagedStopped(t)
+	ctx, hangUp := context.WithCancel(context.Background())
+	defer hangUp()
+	var refused atomic.Bool
+	h.onUffd = func(*fakeFC) bool { refused.Store(true); return true }
+	run := m.run
+	m.run = func(stdin, name string, args ...string) error {
+		if refused.Load() && strings.Contains(stdin, "netns del") { // endFailed's, before a second try
+			hangUp()
+		}
+		return run(stdin, name, args...)
+	}
+	if _, err := m.Start(ctx, id, nil); err == nil || !strings.Contains(err.Error(), "intact") {
+		t.Fatalf("start: %v", err)
+	}
+	if loads, boots := h.loads(id); loads != 1 || boots != 1 {
+		t.Fatalf("%d loads, %d boots", loads, boots)
+	}
+	if !hasMemory(m, id) || isKept(m, id) {
+		t.Fatal("the memory did not stay in place")
+	}
+	if v, err := m.Start(context.Background(), id, nil); err != nil || !v.AgentReady {
+		t.Fatalf("next start: %+v %v", v, err)
+	}
+	if loads, boots := h.loads(id); loads != 3 || boots != 1 {
+		t.Fatalf("%d loads, %d boots: the guest's memory was lost", loads, boots)
 	}
 	keepsData(t, m, id)
 	noLeaks(t, m, h)

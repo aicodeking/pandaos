@@ -674,7 +674,8 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 	defer m.bootIO()()
 	nv, err := m.bringUp(ctx, v, env, restore, true)
 	var refused *fcRefused
-	if restore && errors.As(err, &refused) {
+	var settled *resumeErr // it has said already what becomes of the memory
+	if restore && errors.As(err, &refused) && !errors.As(err, &settled) {
 		nv, err = m.bootRefused(ctx, v, env, err)
 	}
 	if err != nil {
