@@ -23,9 +23,9 @@ on:
         type: number
         default: 2
       sides:
-        description: "pandaos, boatdev, both, ab (base_ref against this ref, lifecycle b, on one runner), or mem (membench.py: guest memory backings)"
+        description: "pandaos, boatdev, both, ab (base_ref against this ref, lifecycle b, on one runner), mem (membench.py: guest memory backings) or pager (pagerab.py: random I/O with and without the pager on one boatd, `repeats` pairs)"
         type: choice
-        options: [both, pandaos, boatdev, ab, mem]
+        options: [both, pandaos, boatdev, ab, mem, pager]
         default: both
       presets:
         description: "boatd presets (bench/boatbench/presets.json), comma-separated: one pandaos job each"
@@ -63,7 +63,7 @@ on:
 permissions: {}
 
 concurrency: # a newer waiting run replaces an older one: branches must not share a queue (boat.dev runs do)
-  group: boatbench-${{ (inputs.sides == 'ab' || inputs.sides == 'mem') && github.ref || 'shared' }}
+  group: boatbench-${{ (inputs.sides == 'ab' || inputs.sides == 'mem' || inputs.sides == 'pager') && github.ref || 'shared' }}
   cancel-in-progress: false
 
 jobs:
@@ -236,7 +236,7 @@ jobs:
   ab:
     name: ${{ inputs.sides }} ${{ matrix.preset }} (one KVM runner)
     needs: unit
-    if: inputs.sides == 'ab' || inputs.sides == 'mem'
+    if: inputs.sides == 'ab' || inputs.sides == 'mem' || inputs.sides == 'pager'
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -367,6 +367,29 @@ jobs:
             cat "results/$name.md" >>"$GITHUB_STEP_SUMMARY"
             bench/boatbench/stack.sh down
           done
+      - name: Pager on and off on one boatd (pagerab.py)
+        if: inputs.sides == 'pager'
+        env:
+          PAIRS: ${{ inputs.repeats }}
+          BENCH_WORK: /mnt/bb-pager
+          BENCH_STATE: /var/lib/bb-pager
+        run: |
+          set -o pipefail
+          lscpu | grep -E 'Model name|^CPU\(s\)' | tee hw.txt; uname -r | tee -a hw.txt; free -m | tee -a hw.txt
+          mkdir -p results/pagerab; git rev-parse HEAD | tee results/pagerab/commit.txt
+          command -v conntrack || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq conntrack >/dev/null
+          sudo apt-get update -qq; sudo apt-get install -y -qq "linux-tools-$(uname -r)" >/dev/null || true
+          sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
+          bench/boatbench/stack.sh up "$OUT"
+          rc=0
+          (set -a; . "$BENCH_WORK/env"; set +a
+           sudo -E env PATH="$PATH" python3 -B bench/boatbench/pagerab.py --pairs "$PAIRS" --out results/pagerab --profile) \
+            | tee results/pagerab/pagerab.txt || rc=$?
+          sudo cp "$BENCH_WORK/boatd.log" results/pagerab/boatd.log || true
+          sudo chown -R "$(id -u):$(id -g)" results
+          grep '^pagerab:' results/pagerab/pagerab.txt >>"$GITHUB_STEP_SUMMARY" || true
+          bench/boatbench/stack.sh down
+          exit "$rc"
       - name: Report
         if: always() && inputs.sides == 'ab'
         run: python3 bench/boatbench/ab.py --base results/base --head results/head --out results/ab.md | tee -a "$GITHUB_STEP_SUMMARY"
