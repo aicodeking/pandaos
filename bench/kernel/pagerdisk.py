@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Does a VM restored through the pager (uffdRestore) write to its disk slower than one that maps its memory file?
 
-  sudo BOATD_CONFIG=... BENCH_STATE=... pagerdisk.py [--image head] [--pairs 8] [--out FILE] [--perf]
+  sudo BOATD_CONFIG=... BENCH_STATE=... pagerdisk.py [--image slim] [--pairs 10] [--out FILE] [--perf]
 
 Each VM is restored from the warm template (warmPool), then writes 4 KiB blocks at random to a written 2 GiB file.
-VMs take turns with and without the pager: without /dev/userfaultfd boatd maps the file. Beside the IOPS it reports
+VMs take turns with and without the pager: without /dev/userfaultfd boatd maps the file. The image is the
+one of stack.sh, which boatd made NOCOW when it started; install-images.sh's are not. Beside the IOPS it reports
 the CPU seconds of the VMM's threads and of the pager, and how often the pager was woken.
 --perf profiles the whole host during one more VM of each kind.
 """
@@ -40,7 +41,7 @@ int main(int c, char **v) {
   for (int i = 0; i < 1 << 20; i++) buf[i] = rand();
   if (!atoi(v[1])) { // 0 seconds: only write the file
     for (long o = 0; o < 2L << 30; o += 1 << 20) if (pwrite(fd, buf, 1 << 20, o) != 1 << 20) return 2;
-    return fsync(fd);
+    return 0;
   }
   double end = now() + atoi(v[1]), start = now(); int n = DEPTH;
   for (int i = 0; i < DEPTH; i++) ev[i].data = i;
@@ -113,8 +114,8 @@ def sample(bd, paged, image, seconds, perf=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--image", default="head")
-    ap.add_argument("--pairs", type=int, default=8)
+    ap.add_argument("--image", default="slim")
+    ap.add_argument("--pairs", type=int, default=10)
     ap.add_argument("--seconds", type=int, default=15)
     ap.add_argument("--out")
     ap.add_argument("--perf", action="store_true")
