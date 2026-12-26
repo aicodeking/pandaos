@@ -15,12 +15,16 @@ func TestWarmTemplateIsRehearsed(t *testing.T) {
 	if err := m.buildWarm(context.Background(), img, size); err != nil {
 		t.Fatal(err)
 	}
+	var calls []string // of the builder: another VM is the restore that records the working set
 	h.mu.Lock()
-	builder := h.vms[h.next-1] // then one restore, to record the working set
+	for _, f := range h.vms {
+		if f.called("PUT /snapshot/create") {
+			f.mu.Lock()
+			calls = slices.Clone(f.calls)
+			f.mu.Unlock()
+		}
+	}
 	h.mu.Unlock()
-	builder.mu.Lock()
-	calls := slices.Clone(builder.calls)
-	builder.mu.Unlock()
 	drop, snap := slices.Index(calls, "agent sync"), slices.Index(calls, "PUT /snapshot/create")
 	if drop < 0 || snap < drop {
 		t.Fatalf("no cache drop before the snapshot: %q", calls)
