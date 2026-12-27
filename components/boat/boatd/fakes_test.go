@@ -52,6 +52,7 @@ type fakeHost struct {
 	frames      uint64             // what every tap has counted
 	dieAfter    []func(*fakeFC)    // run by the next loads just before they answer
 	onSnap      func(*fakeFC)      // run by every snapshot create of a paused VM first
+	onOp        func(string)       // run by the agent with every op before it acts on it
 	failIdent   bool               // the agent answers set_identity with an error
 	onUffd      func(*fakeFC) bool // run by every paged load first; true: Firecracker refuses it
 	sockDelay   time.Duration      // the API socket appears this long after the start (a stalled fs)
@@ -529,8 +530,11 @@ func (f *fakeFC) agentConn(c net.Conn) {
 		json.Unmarshal(line, &q)
 		f.record("agent " + fmt.Sprint(q["op"]))
 		f.h.mu.Lock()
-		hang := f.h.hangOps[fmt.Sprint(q["op"])]
+		hang, onOp := f.h.hangOps[fmt.Sprint(q["op"])], f.h.onOp
 		f.h.mu.Unlock()
+		if onOp != nil {
+			onOp(fmt.Sprint(q["op"]))
+		}
 		if hang {
 			io.Copy(io.Discard, r)
 			return

@@ -2,12 +2,10 @@ package main
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // A restore whose VMM ends before its guest answered (resume.go).
@@ -363,21 +361,6 @@ func TestRefusedLoadIsNotRetried(t *testing.T) {
 	if hasMemory(m, id) || !isKept(m, id) {
 		t.Fatal("the refused memory was deleted, not set aside")
 	}
-}
-
-// A client that goes away during the load costs nobody the memory.
-func TestCancelledLoadKeepsTheMemory(t *testing.T) {
-	m, h, id := stoppedVM(t, nil)
-	ctx, cancel := context.WithCancel(context.Background())
-	h.nextLoads(func(*fakeFC) { cancel(); time.Sleep(50 * time.Millisecond) })
-	if _, err := m.Start(ctx, id, nil); !errors.Is(err, context.Canceled) {
-		t.Fatalf("start: %v", err)
-	}
-	if v, _ := m.get(id); v.State != Stopped || !(v.HasSnapshot && hasMemory(m, id)) && !isKept(m, id) {
-		t.Fatalf("%+v", v)
-	}
-	noLeaks(t, m, h)
-	keepsData(t, m, id)
 }
 
 func TestTapFrames(t *testing.T) {

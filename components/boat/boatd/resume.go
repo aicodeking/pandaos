@@ -189,7 +189,14 @@ func (e *resumeErr) Unwrap() error { return e.err }
 // A restore that failed without a trace is tried once more, from the memory file: after a
 // paged one the pager may be what failed (a refusal included: Firecracker could not reach
 // it), and a file load has nothing else to change. A refused file load is returned as it is.
+//
+// It does not stop when the client goes away: the guest may run already, and a VMM killed
+// then costs it its memory. Every wait for Firecracker or the guest has its own limit. Only what boatd builds for
+// itself, a spare or a template, ends with ctx.
 func (m *Manager) bringUp(ctx context.Context, v VM, env map[string]string, restore, syncNet bool) (VM, error) {
+	if !v.Spare && v.Team != warmTeam {
+		ctx = context.WithoutCancel(ctx)
+	}
 	for try := 1; ; try++ {
 		var t *trial
 		if restore {

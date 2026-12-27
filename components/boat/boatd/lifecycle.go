@@ -107,7 +107,8 @@ func (m *Manager) Create(ctx context.Context, r CreateReq) (v VM, err error) {
 	defer func() { end(v.ID, err) }()
 	v, err = m.createFrom(ctx, r, warm)
 	var refused *apiErr
-	if err != nil && warm != "" && !errors.As(err, &refused) { // a quota refusal says nothing about the template
+	// A quota refusal or a client that went away says nothing about the template.
+	if err != nil && warm != "" && !errors.As(err, &refused) && ctx.Err() == nil {
 		os.RemoveAll(warm) // maybe from another Firecracker or kernel: the next create boots cold
 	}
 	return v, err
@@ -200,6 +201,9 @@ func (m *Manager) prepareCreate(ctx context.Context, r CreateReq, warm string) (
 		return createPlan{}, errf(400, "image %q is not installed", r.Image)
 	}
 	if err := m.checkFloor(0); err != nil {
+		return createPlan{}, err
+	}
+	if err := ctx.Err(); err != nil { // the last chance: from its allocation on, the VM comes up
 		return createPlan{}, err
 	}
 	return createPlan{base: base, src: src, restore: restore, sameTeam: warm == "", env: r.Env, failFast: r.FailFast}, nil
@@ -619,6 +623,9 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 	}
 	unlock := m.lock(id)
 	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return VM{}, err
+	}
 	if m.tombstoned(id) {
 		return VM{}, errf(http.StatusConflict, "vm is being deleted: its removal failed and is retried in the background")
 	}
@@ -765,6 +772,9 @@ func (m *Manager) forkOpts(ctx context.Context, id, name, team string, labels ma
 		return VM{}, err
 	}
 	t0 := time.Now()
+	if err = ctx.Err(); err != nil {
+		return VM{}, err
+	}
 	if err = m.checkFloor(uint64(p.MemMiB) << 20); err != nil {
 		return VM{}, err
 	}
@@ -776,6 +786,9 @@ func (m *Manager) forkOpts(ctx context.Context, id, name, team string, labels ma
 	// must be what the child was sized from, else the allocation is rolled back.
 	unlockP := m.lock(id)
 	p2, perr := m.get(id)
+	if perr == nil {
+		perr = ctx.Err()
+	}
 	if perr != nil || !sameForkParent(p, p2) {
 		if perr == nil {
 			perr = errf(http.StatusConflict, "vm changed while it was being forked")
@@ -880,6 +893,9 @@ func (m *Manager) releaseCopy(ctx context.Context, id string, env map[string]str
 	unlock := m.lock(id)
 	defer unlock()
 	v, err := m.get(id)
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		return v, err
 	}

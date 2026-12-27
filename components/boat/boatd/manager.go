@@ -1741,10 +1741,12 @@ func (m *Manager) stopAllLimit() int {
 
 // stopAll snapshots every running VM with bounded concurrency (service stop / host reboot).
 // One whose stop is in progress counts: our shutdown cancels the reaper's, which then runs on.
+// So does one on its way up: its lock is free once it runs or failed (see bringUp).
 func (m *Manager) stopAll(ctx context.Context, reason string) {
 	var running []VM
 	for _, v := range m.list("") {
-		if v.State == Running || v.State == Stopping {
+		comingUp := (v.State == Starting || v.State == Creating || v.State == Forking) && !v.PendingCopy && v.Team != warmTeam
+		if v.State == Running || v.State == Stopping || comingUp {
 			running = append(running, v)
 		}
 	}
@@ -1794,6 +1796,9 @@ func (m *Manager) resumeAll(ctx context.Context) {
 			go func() {
 				if _, err := m.Start(ctx, v.ID, nil); err != nil {
 					log.Printf("%s: resume on boot: %v", v.ID, err)
+					if ctx.Err() != nil { // we shut down first: the next boatd's turn
+						m.update(v.ID, "", func(x *VM) { x.ResumeOnBoot = true })
+					}
 				}
 			}()
 		}

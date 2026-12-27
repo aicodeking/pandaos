@@ -215,7 +215,7 @@ func (m *Manager) takeSpare(ctx context.Context, r CreateReq, p createPlan) (_ V
 	if !ok {
 		return VM{}, false, nil
 	}
-	ctx, end := m.startOp(ctx, "create-spare")
+	ctx, end := m.startOp(context.WithoutCancel(ctx), "create-spare") // it runs already, see bringUp
 	defer func() { end(s.id, err) }()
 	if err := m.spareFits(ctx, s, p); err != nil {
 		log.Printf("%s: spare not used: %v", s.id, err)

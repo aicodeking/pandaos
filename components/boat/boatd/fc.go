@@ -30,6 +30,9 @@ const (
 	vmstate  = "vmstate"
 )
 
+// fcCallMax bounds a call to a Firecracker that hangs.
+const fcCallMax = 10 * time.Minute
+
 // fcClient talks to one Firecracker API socket.
 type fcClient struct{ hc *http.Client }
 
@@ -42,7 +45,7 @@ func newFC(sock string) *fcClient {
 	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dialJail(ctx, sock)
 	}}
-	return &fcClient{hc: &http.Client{Transport: tr, Timeout: 10 * time.Minute}} // mem dumps of big VMs take a while
+	return &fcClient{hc: &http.Client{Transport: tr, Timeout: fcCallMax}} // mem dumps of big VMs take a while
 }
 
 func (c *fcClient) call(ctx context.Context, method, path string, body any) error {
@@ -160,6 +163,8 @@ func machineConfig(v VM, trackDirty bool, cfg Config) map[string]any {
 }
 
 func (c *fcClient) boot(ctx context.Context, v VM, bootArgs string, trackDirty bool, cfg Config) error {
+	ctx, cancel := context.WithTimeout(ctx, fcCallMax) // all its calls together
+	defer cancel()
 	if err := c.putDrive(ctx, v, cfg); err != nil {
 		return err
 	}

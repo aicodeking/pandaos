@@ -63,8 +63,7 @@ func TestRefusedPagedLoadFallsBackToTheFile(t *testing.T) {
 	noLeaks(t, m, h)
 }
 
-// The client hangs up after the refusal: nothing is loaded again for it, and the memory, which
-// the file backend was never asked to load, stays in place for the next start.
+// The client hangs up after the refusal: the start still falls back to the file.
 func TestRefusedPagedLoadWithoutAClientKeepsTheMemory(t *testing.T) {
 	m, h, id := pagedStopped(t)
 	ctx, hangUp := context.WithCancel(context.Background())
@@ -78,20 +77,14 @@ func TestRefusedPagedLoadWithoutAClientKeepsTheMemory(t *testing.T) {
 		}
 		return run(stdin, name, args...)
 	}
-	if _, err := m.Start(ctx, id, nil); err == nil || !strings.Contains(err.Error(), "intact") {
-		t.Fatalf("start: %v", err)
+	if v, err := m.Start(ctx, id, nil); err != nil || ctx.Err() == nil || v.State != Running || !v.AgentReady {
+		t.Fatalf("start: %+v %v (client gone: %v)", v, err, ctx.Err())
 	}
-	if loads, boots := h.loads(id); loads != 1 || boots != 1 {
+	if loads, boots := h.loads(id); loads != 2 || boots != 1 {
 		t.Fatalf("%d loads, %d boots", loads, boots)
 	}
-	if !hasMemory(m, id) || isKept(m, id) {
-		t.Fatal("the memory did not stay in place")
-	}
-	if v, err := m.Start(context.Background(), id, nil); err != nil || !v.AgentReady {
-		t.Fatalf("next start: %+v %v", v, err)
-	}
-	if loads, boots := h.loads(id); loads != 3 || boots != 1 {
-		t.Fatalf("%d loads, %d boots: the guest's memory was lost", loads, boots)
+	if isKept(m, id) {
+		t.Fatal("the memory was set aside")
 	}
 	keepsData(t, m, id)
 	noLeaks(t, m, h)
