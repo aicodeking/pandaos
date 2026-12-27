@@ -31,8 +31,11 @@ All notable changes to PandaOS are documented here. The format follows
   off with `services.boat.boatdSettings.uffdRestore = false;`. See
   [who should turn it off](docs/boat.md#who-should-turn-uffdrestore-off) and the
   [measurements](docs/benchmarks.md#boat-vms-speed-against-the-previous-main).
-- A stop of a boat VM whose memory cannot be saved answers 507 and the VM keeps running. Free disk space
-  and stop it again, or stop it with force to end it without its memory.
+- A stop of a boat VM that fails to save its memory answers 507 and the VM keeps running. Free disk space
+  and stop it again, or stop it with force to end it without its memory. This does not hold on a host
+  that is nearly full: below the free-space floor (`minFreePct`, `minFreeGiB` in
+  `services.boat.boatdSettings`) boatd does not try. It shuts the VM down, and its running programs are
+  lost. Before you stop a VM, free enough space for its whole RAM above the floor.
 - Going back to an older boatd needs a [check of the VMs](docs/boat.md#before-you-go-back-to-an-older-boatd) first.
 
 ### Fixed
@@ -41,6 +44,12 @@ All notable changes to PandaOS are documented here. The format follows
   Before, that could lose the VM's running programs, leave a copy with the identity of its source, or
   delete the shared warm template.
 - The dashboard offers *Stop* for a VM that is left in `stopping`.
+- A boat VM whose Firecracker or memory pager ends during a stop no longer stays in `stopping`. It is
+  recorded as stopped. If either ends by itself at any time, the VM's `error` says so and that its running
+  programs are lost.
+- A host that is out of memory for a moment (up to 2 s) no longer ends a VM that was started from memory.
+- A copy that an older boatd prepared gets its own SSH host keys and machine-id after an upgrade.
+- A full disk at a boatd start no longer makes the next start drop good saved memory.
 - The boat guest agent still starts after a Python upgrade inside the VM. This needs a new guest image;
   existing VMs keep their agent unit.
 

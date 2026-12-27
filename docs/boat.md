@@ -318,6 +318,7 @@ journalctl -u boatd | grep -E 'op-timing op=resume|no pager'
 - **"its saved memory is intact, start the VM again to retry"**: nothing is lost.
 - **"may already have run, so it is not loaded again"**: programs that were running are lost, and the next start boots from the disk. The error adds "files on the disk are intact" only if the failed try wrote nothing to the disk. If it does not say so, the disk is as after a power cut. The old memory waits in the VM's `kept/` directory on the host until the next memory save, `fresh_boot` or deletion.
 - **A stop was refused with "memory not saved" (HTTP 507)**: the VM was not stopped and runs on with its programs. Free disk space, then stop it again. A forced stop ends it without its memory. If the error also says "the vm is left paused", the VM does not run: stop it again.
+- **A stopped VM lost its running programs, and its next start booted from the disk**: the host was too full to try to save the memory. A stop is not refused then: boatd shuts the guest down. It saves the memory only if the free space on `/var/lib/boat` covers the VM's whole RAM on top of the free-space floor, which is the larger of `minFreePct` (default 10 %) and `minFreeGiB` (default 5), both in `services.boat.boatdSettings`. So free that much before you stop a VM whose programs matter. With `hugePages` every stop is like this. If the VM's `error` says that Firecracker or its memory pager ended, it did not stop on request: the reason is in `/var/lib/boat/vms/<id>/firecracker.log` and in `journalctl -u boatd`.
 - **"the vm's memory was saved but not put in place"**: the last stop could not rename a file. The memory is still there and the next start tries again.
 
 **What boatd does on its own.** If Firecracker dies during a resume, boatd loads the same memory a second time only when it can show that the first try did nothing: the guest answered nobody, sent no network packet and wrote nothing to its disk. The second try never uses the pager, so a pager that fails does not cost the VM its memory. If Firecracker refuses to load the memory file at all, the VM boots from its disk and the memory goes to `kept/`. Details: [PROTOCOL.md](../components/boat/PROTOCOL.md#a-resume-that-dies).
@@ -449,7 +450,7 @@ These cover what the providers' SDKs and the harnesses `boat prompt` drives (Cla
 
 ### Before you go back to an older boatd
 
-A boatd from before `uffdRestore` reads the VMs, but it ignores what the newer one noted about some of them. List those while the newer boatd still runs:
+A boatd from before `uffdRestore` reads the VMs, but it ignores what the newer one noted about some of them. If you turned `warmSpares` on, set `services.boat.boatdSettings.warmSpares = 0;` first, switch and run `sudo systemctl restart boatd`: otherwise boatd keeps making new spares, and the list never gets empty. Then list the VMs while the newer boatd still runs:
 
 ```sh
 sudo sh -c 'grep -lE "\"(snap_pending|need_identity|spare)\": true|may already have run" /var/lib/boat/vms/*/vm.json'
@@ -464,7 +465,11 @@ The directory name is the VM's id. No output means that you can go back. What th
 | `may already have run` | If the old memory is still in place, it loads it a second time over a disk that has moved on, which can damage the file system |
 | `spare` | Nothing to do if boatd stops normally: it removes its spares. After a crash, one stays as a `forking` VM and holds its RAM until you delete it |
 
-Start each listed VM once with the newer boatd (stop it first if it runs), or delete it. Then run the command again. A `kept/` directory in a VM's directory does no harm: the older boatd neither reads nor clears it, so it takes disk space until the VM is deleted.
+Start each listed VM once with the newer boatd (stop it first if it runs), or delete it. Then run the command again.
+
+A VM whose image has no guest agent stays listed with `need_identity`, because nothing in it can take an identity. You can ignore it if it is not a copy, which means that its `vm.json` has neither `parent_id` nor `from_snapshot`. A copy without an agent has the keys of its source under any boatd.
+
+A `kept/` directory in a VM's directory does no harm: the older boatd neither reads nor clears it, so it takes disk space until the VM is deleted.
 
 ## Backups
 
