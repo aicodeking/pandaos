@@ -28,6 +28,47 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
 
+  # These tests skip where the kernel or the user lacks something, so the `go` job alone
+  # proves nothing about them. Here a skip is a failure.
+  boatd-pager:
+    permissions:
+      contents: read
+    name: boatd pager and jail tests (none may skip)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash # with pipefail
+        working-directory: components/boat/boatd
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: components/boat/boatd/go.mod
+          cache: false
+      - name: Pager and hot memory
+        run: |
+          # TestPagerProcess is TestPagerUnderLoad's child process; the next step runs TestPagerIsLockedUp.
+          run() {
+            go test -v "$@" . >"$RUNNER_TEMP/pager.txt" 2>&1 || { tail -n 200 "$RUNNER_TEMP/pager.txt"; return 1; }
+            ! grep -E '^ *--- SKIP' "$RUNNER_TEMP/pager.txt" | grep -vE ': (TestPagerProcess|TestPagerIsLockedUp) ' || return 1
+            for t in TestPagerServes TestPagerUnderLoad; do
+              [ "$(grep -c "^--- PASS: $t" "$RUNNER_TEMP/pager.txt")" -ge 1 ] || { echo "$t did not run"; return 1; }
+            done
+            grep -c '^--- PASS' "$RUNNER_TEMP/pager.txt"
+          }
+          run -count=20 -timeout 5m -run 'TestPager|Hot|Resident|SetPages'
+          run -race -timeout 2m -run 'TestPager(Serves|UnderLoad)'
+      - name: The pager's jail and a real tap (need root)
+        run: |
+          for cgo in 0 1; do
+            CGO_ENABLED=$cgo go test -c -o "$RUNNER_TEMP/boatd.test" .
+            sudo "$RUNNER_TEMP/boatd.test" -test.v -test.count=5 -test.run '^(TestPagerIsLockedUp|TestTapFramesOfARealTap)$' | tee "$RUNNER_TEMP/jail.txt"
+            for t in TestPagerIsLockedUp TestTapFramesOfARealTap; do
+              [ "$(grep -c "^--- PASS: $t " "$RUNNER_TEMP/jail.txt")" = 5 ] || { echo "$t did not pass 5 times"; exit 1; }
+            done
+          done
+
   boat-sdk:
     permissions:
       contents: read

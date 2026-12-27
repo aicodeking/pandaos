@@ -133,6 +133,10 @@ bx "$p1" 'head -c 100M /dev/urandom >/dev/shm/dirty2'
 t=$(now); bd POST "/v1/vms/$p1/stop" >/dev/null; stop3_s=$(secs "$t" "$(now)") # diff after restore
 bd POST "/v1/vms/$p1/start" '{}' >/dev/null
 [ "$(bx "$p1" 'curl -fsS http://localhost:8081/; sha256sum </dev/shm/dirty2 >/dev/null && echo ok')" = "${tok}ok" ] || fail "p1 memory after second diff stop"
+# A resume without a pager reads the memory file instead and passes everything above.
+pager=$(sudo find "$STATE" -path "*/vms/$p1/pager.pid" -exec cat {} +)
+[ -n "$pager" ] && sudo grep -qzx -- -pager "/proc/$pager/cmdline" && sudo grep -qzx "$p1" "/proc/$pager/cmdline" ||
+  fail "p1 was resumed without a live pager (pid '$pager'): $(grep -E "$p1: .*pager" "$WORK/boatd.log" | tail -n 5)"
 
 log "host e2e: fork keeps memory; entropy of fork and snapshot siblings"
 t=$(now); c1=$(bd POST "/v1/vms/$p1/fork" '{"name":"c1"}' | jq -r .id); fork2_s=$(secs "$t" "$(now)")
