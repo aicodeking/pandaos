@@ -31,8 +31,9 @@ All notable changes to PandaOS are documented here. The format follows
   off with `services.boat.boatdSettings.uffdRestore = false;`. See
   [who should turn it off](docs/boat.md#who-should-turn-uffdrestore-off) and the
   [measurements](docs/benchmarks.md#boat-vms-speed-against-the-previous-main).
-- A stop of a boat VM that fails to save its memory answers 507 and the VM keeps running. Free disk space
-  and stop it again, or stop it with force to end it without its memory. This does not hold on a host
+- A stop of a boat VM that fails to save its memory answers 507 and the VM keeps running. If the disk
+  is full, free space. Then stop it again, or run `boat stop <vm> --force` to end it without its memory
+  (programs and unsaved writes are lost). This does not hold on a host
   that is nearly full: below the free-space floor (`minFreePct`, `minFreeGiB` in
   `services.boat.boatdSettings`) boatd does not try. It shuts the VM down, and its running programs are
   lost. Before you stop a VM, free enough space for its whole RAM above the floor.
@@ -40,7 +41,8 @@ All notable changes to PandaOS are documented here. The format follows
 
 ### Fixed
 
-- A client that disconnects no longer cancels a boat start, resume, fork or create that is under way.
+- A client that disconnects no longer cancels a boat start, resume, fork, snapshot or create that is
+  under way.
   Before, that could lose the VM's running programs, leave a copy with the identity of its source, or
   delete the shared warm template.
 - The dashboard offers *Stop* for a VM that is left in `stopping`.
@@ -48,6 +50,10 @@ All notable changes to PandaOS are documented here. The format follows
   recorded as stopped. If either ends by itself at any time, the VM's `error` says so and that its running
   programs are lost.
 - A host that is out of memory for a moment (up to 2 s) no longer ends a VM that was started from memory.
+- A VM whose stop failed twice, and which then runs on, gets its network and SSH access back.
+- A resize, fork or snapshot of a VM whose memory was saved but not put in place no longer ignores that
+  memory.
+- Deleting a VM on a full disk gives the space of its memory file back at once.
 - A copy that an older boatd prepared gets its own SSH host keys and machine-id after an upgrade.
 - A full disk at a boatd start no longer makes the next start drop good saved memory.
 - The boat guest agent still starts after a Python upgrade inside the VM. This needs a new guest image;
