@@ -47,6 +47,8 @@ const (
 	pagerQueue   = 1 << 16
 	pagerSettle  = 10 * time.Second // after the working set: then it gives back what only the start needed
 
+	pagerPatience = 2 * time.Second // with a host or cgroup that has no memory; then the pager ends, and so the VM
+
 	pagerFirstLayer = 7        // fd
 	pagerMaxMsg     = 64 << 10 // Firecracker's description of the guest memory
 
@@ -379,6 +381,9 @@ type pager struct {
 	settle  time.Duration // from the working set to giveBack; 0: never
 	source  sync.RWMutex  // over mem; written with TryLock only: a waiting writer would stop serve, which its readers wait for
 
+	patience time.Duration                                           // with a kernel that has no memory for a page
+	fake     func(op uintptr, arg [5]uint64) (uint64, syscall.Errno) // tests: instead of the ioctl
+
 	mu      sync.RWMutex
 	removed []uint64 // bitmap over mem: pages that read as zeros now
 	buf     []byte
@@ -394,7 +399,7 @@ func newPager(uffd int, regions []guestRegion, mem *memSource) (*pager, error) {
 	if len(regions) == 0 {
 		return nil, errors.New("no guest regions")
 	}
-	return &pager{uffd: uffd, regions: regions, mem: mem, page: page, cluster: pagerCluster, free: pagerFree, die: func(err error) { log.Fatalf("pager: %v", err) },
+	return &pager{patience: pagerPatience, uffd: uffd, regions: regions, mem: mem, page: page, cluster: pagerCluster, free: pagerFree, die: func(err error) { log.Fatalf("pager: %v", err) },
 		removed: make([]uint64, size/page/64+1), buf: make([]byte, 64*uffdMsgLen)}, nil
 }
 
@@ -667,6 +672,9 @@ func (p *pager) tryFill(r guestRegion, at uint64, src []byte, mode uint64) (uint
 func (p *pager) ioctl(op uintptr, fields ...uint64) (uint64, syscall.Errno) {
 	var arg [5]uint64 // the longest: struct uffdio_copy
 	copy(arg[:], fields)
+	if p.fake != nil {
+		return p.fake(op, arg)
+	}
 	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(p.uffd), op, uintptr(unsafe.Pointer(&arg[0])))
 	filled := int64(arg[3]) // the last field of a zeropage
 	if op == uffdioCopy {   // there it is the mode
