@@ -116,3 +116,21 @@ func TestPagerGivesUpWithoutMemory(t *testing.T) {
 		t.Fatal("a fault went unserved and the pager lives on")
 	}
 }
+
+// The working set is a hint: a page of it that finds no memory may still come by a fault.
+func TestPagerDropsAHintWithoutMemory(t *testing.T) {
+	s := newShortPager(t, 1<<60)
+	s.patience = 0
+	page := int64(os.Getpagesize())
+	s.populate([]pageRange{{0, page}, {8 * page, page}})
+	s.mustLive(t)
+	if n := s.tries.Load(); n != 2 {
+		t.Fatalf("%d tries, want both hints", n)
+	}
+	s.fault(pageFault{nomemBase, 0}, true) // a guest waits for this one
+	select {
+	case <-s.died:
+	default:
+		t.Fatal("a fault went unserved and the pager lives on")
+	}
+}
