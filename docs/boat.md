@@ -265,11 +265,61 @@ What a create, fork or resume costs in time and RAM, and which settings move it.
 **On by default.**
 
 - `warmPool` (trusted hosts only): a create restores a template that has already booted. `untrustedTenants` refuses it, because VMs of one template share memory addresses, so every create there is a cold boot.
-- `uffdRestore` (trusted and untrusted): a start, fork or create from memory copies in what the VM used last time, in bulk, instead of reading it page by page. **This is a deliberate exception to our rule that a change may not raise idle RAM by more than 5%.** An idle VM holds about 100-150 MiB more on a trusted host with the defaults (up to 235 MiB more where VMs cold-boot first), because the copied pages are its own memory and no longer page cache that the host can drop. With `untrustedTenants` this does not change how many VMs fit: each VM's full RAM is reserved anyway. A trusted host overcommits RAM (`memOvercommit = 1.5`), and there admission also looks at the RAM that is free now, so a host full of idle resumed VMs takes fewer of them. It also makes some stops, snapshots and forks write more: a page that the guest only reads after a resume can count as changed. That is at most 256 MiB plus a sixteenth of what else the guest read; in our test, with 2 GiB read and 200 MiB written, a stop wrote 393 MiB instead of 248. Random 4 KiB disk writes in such a VM ran at 0.69-0.82x of the old speed in our benchmarks, for a reason we have not found; with the option off they did not slow down. To turn it off: `services.boat.boatdSettings.uffdRestore = false;`. Without cgroup limits or `/dev/userfaultfd`, boatd logs why and restores from the file as before. A restore with nothing recorded to copy ahead (the first start or snapshot of a VM that cold-booted) maps the file too: there the pager was slower than the file on an Intel host, though faster on some AMD ones. With `services.boat.hugePages` it is off, and asking for both is an error.
+- `uffdRestore` (trusted and untrusted): a start, fork or create from memory copies in what the VM used last time, in bulk, instead of reading it page by page. See the next section for its costs.
 
-**Opt-in: `warmSpares`.** `services.boat.boatdSettings.warmSpares = 1;` keeps one VM restored and idle, so the next create by the same team takes that VM instead of restoring one. That took a create from 1.60 s to 0.19 s on one runner. It costs about 225-265 MiB of RAM per spare for as long as the spare waits; the number is a limit for the whole host, and a team never has more than one spare per image and size. boatd gives the spare up when a real VM needs the room, and after 10 minutes without a create by that team. It needs `warmPool`, so it works only with `services.boat.untrustedTenants = false;`: with untrusted tenants boatd refuses to start with it. The default is 0.
+### Who should turn `uffdRestore` off
 
-**If Firecracker dies during a resume.** boatd loads the same memory a second time only when it can show that the first try did nothing: the guest answered nobody, sent no network packet and wrote nothing to its disk. That second try always maps the memory file, without the pager, so a pager that fails (or a host without `/dev/userfaultfd`) does not cost the VM its memory. If one of these is not certain, it does not load that memory again. The start fails with an error that says so, the memory is set aside in the VM's `kept/` directory, and the next start boots from the disk, which is intact. If the second try dies too, the memory stays in place and you can start the VM again. If Firecracker refuses to load the memory file at all, the VM boots from its disk and the memory goes to `kept/`, not away. Details: [PROTOCOL.md](../components/boat/PROTOCOL.md#a-resume-that-dies).
+Turn it off if one of these holds for your host:
+
+- Its VMs do **many small random writes**, such as a database that syncs often.
+- It is a **trusted host that is short of RAM** and keeps many idle VMs that were resumed.
+
+```nix
+services.boat.boatdSettings.uffdRestore = false;
+```
+
+Resumes, forks and creates from memory then read the memory file page by page and are slower. What it costs while it is on:
+
+- **Idle RAM.** This is a deliberate exception to our rule that a change may not raise idle RAM by more than 5%. An idle VM holds about 100-150 MiB more on a trusted host with the defaults, and up to 235 MiB more where VMs cold-boot first. The copied pages are the VM's own memory, not page cache that the host can drop.
+- **How many VMs fit.** With `untrustedTenants` nothing changes: each VM's full RAM is reserved anyway. A trusted host overcommits RAM (`memOvercommit = 1.5`) and also looks at the RAM that is free now, so a host full of idle resumed VMs takes fewer of them.
+- **Random writes.** Random 4 KiB disk writes ran at 0.69-0.82x of the old speed in our benchmarks. We have not found the reason. With the option off they did not slow down.
+- **Bigger saves.** Some stops, snapshots and forks write more, because a page that the guest only reads after a resume can count as changed. That is at most 256 MiB plus a sixteenth of what else the guest read. In our test, with 2 GiB read and 200 MiB written, a stop wrote 393 MiB instead of 248.
+
+boatd restores from the memory file, and logs one line `<vm>: no pager…` with the reason, in two cases:
+
+- The host has no cgroup limits or no `/dev/userfaultfd`.
+- Nothing is recorded to copy ahead: the first start or snapshot of a VM that cold-booted. There the pager was slower than the file on an Intel host, though faster on some AMD ones.
+
+With `services.boat.hugePages` it is off, and asking for both is an error.
+
+### `warmSpares` (opt-in)
+
+`services.boat.boatdSettings.warmSpares = 1;` keeps one VM restored and idle, so the next create by the same team takes that VM instead of restoring one. That took a create from 1.60 s to 0.19 s on one runner. It costs about 225-265 MiB of RAM per spare for as long as the spare waits; the number is a limit for the whole host, and a team never has more than one spare per image and size. boatd gives the spare up when a real VM needs the room, and after 10 minutes without a create by that team. It needs `warmPool`, so it works only with `services.boat.untrustedTenants = false;`: with untrusted tenants boatd refuses to start with it. The default is 0.
+
+### Slow or failed resume
+
+boatd logs one `op-timing` line per operation, with the time of each stage in microseconds:
+
+```sh
+journalctl -u boatd | grep -E 'op-timing op=resume|no pager'
+```
+
+| Long stage | Where the time went |
+|---|---|
+| `vmm_us`, `sock_us` | Starting Firecracker, before any memory is read |
+| `load_us` | Firecracker loading the VM's saved state |
+| `agent_us` | The guest running until its agent answers. It waits here for memory from the disk: look for a `no pager` line of the same VM, and at the host's disk |
+| `clock_env_us` | The guest agent setting the clock and the environment |
+
+`ok=false` marks a failed one. Stages can overlap, so they need not add up to `total_us`.
+
+**If the start failed, read its error** (also in the VM's `error`):
+
+- **"its saved memory is intact, start the VM again to retry"**: nothing is lost.
+- **"may already have run, so it is not loaded again"**: programs that were running are lost, and the next start boots from the disk. The error adds "files on the disk are intact" only if the failed try wrote nothing to the disk. If it does not say so, the disk is as after a power cut. The old memory waits in the VM's `kept/` directory on the host until the next memory save, `fresh_boot` or deletion.
+- **"the vm's memory was saved but not put in place"**: the last stop could not rename a file. The memory is still there and the next start tries again.
+
+**What boatd does on its own.** If Firecracker dies during a resume, boatd loads the same memory a second time only when it can show that the first try did nothing: the guest answered nobody, sent no network packet and wrote nothing to its disk. The second try never uses the pager, so a pager that fails does not cost the VM its memory. If Firecracker refuses to load the memory file at all, the VM boots from its disk and the memory goes to `kept/`. Details: [PROTOCOL.md](../components/boat/PROTOCOL.md#a-resume-that-dies).
 
 ## Gateway design
 

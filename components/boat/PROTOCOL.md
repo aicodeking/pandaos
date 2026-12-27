@@ -39,7 +39,7 @@ boatd also writes `/run/boat/routes.json` for boat-gateway (see the last section
 
 - `state` is one of `creating`, `running`, `stopping`, `stopped`, `starting`, `forking`, `error`.
 - `has_snapshot`: a stop snapshot exists, so the next start restores it instead of cold booting.
-- `agent_ready`: false if the guest agent did not answer, or if setting the identity or env failed. In that case `error` holds the reason. The VM can still run.
+- `agent_ready`: false if the guest agent did not answer, or if setting the identity or env failed. In that case `error` holds the reason. The VM can still run, except a copy that did not take its identity (see `need_identity` in [A resume that dies](#a-resume-that-dies)).
 - `env` is never stored and never echoed back.
 
 ### Endpoints
@@ -106,7 +106,9 @@ Notes:
   - 400 for an empty body, bad JSON or a value out of range; 404 for an unknown or `pending_copy` VM. The change is persisted in `vm.json` before the reply. No event is published for it (`vm.state` is only for state changes).
 - **stop**
   - boatd syncs the guest, pauses the VM, takes a snapshot (mem + vmstate, see "Memory snapshots") into the VM dir, then kills firecracker. Billing stops.
-  - If the snapshot fails or the disk is below its free-space floor, boatd sends the agent `shutdown`, waits up to 30 s, then kills the VM. The next start is then a cold boot.
+  - If no snapshot can be tried (the disk is below its free-space floor, or huge pages), boatd sends the agent `shutdown`, waits up to 30 s, then kills the VM. The next start is then a cold boot. The same happens when the snapshot fails during a `ttl` stop or boatd's own shutdown.
+  - If the snapshot fails in any other stop, or the client goes away before it is saved, the VM keeps running with its memory and the stop answers 507. If Firecracker does not resume it within 2 minutes either, the VM stays paused in `stopping`; another stop is accepted then, and `force:true` ends it without its memory.
+  - If the memory was saved but cannot be put in place (a rename fails after the VMM is dead), the stop fails and says so. The files stay, `snap_pending` is true and `error` holds the reason. The next start tries the rename again before it loads anything, and fails with the same error if it still cannot; `fresh_boot:true` discards that memory. After a host reboot it is not used, since nobody had synced it: the next start boots from the disk and `error` says so.
   - `force:true` kills firecracker at once: no guest sync, no snapshot, no `shutdown`. Any stop snapshot from before is removed, so the next start is a cold boot from the disk, which keeps only what the guest had written out (the page cache is lost, as on a power cut). The event's reason is `force`. Use it for a guest that hangs a normal stop.
   - boatd logs each stop's phases: `stop (<reason>|force) snapshot= kill= flush= state= net=` (ms), after the `snapshot (diff|full) sync= pause= write=` line of the snapshot itself.
 - **start** (`startVM`)
@@ -341,7 +343,7 @@ Firecracker can exit right after it loaded a snapshot, for example with `KVM_EXI
 - **Firecracker refuses to load the memory from the file** (a start): the memory moves to `kept/` as above and the VM boots from its disk. With `hugePages` Firecracker cannot load a memory file at all, so there the start fails instead and the memory stays in place.
 - **Moving the memory to `kept/` fails:** it stays in place, and the `loaded` mark (below) names it, so no start loads it. A start then fails rather than boot from the disk, which would delete it.
 - **boatd dies between the load and the answer:** before each load boatd writes the file `loaded`, which names that `vmstate`. The next boatd finds it and never loads that memory again: a VMM that still lives and was `running` is adopted, else the memory moves to `kept/`. For a start the file is fsynced before the load, so the same holds after a host crash.
-- A new VM (create, fork) carries `need_identity:true` until `set_identity` has succeeded once. A later start of one that failed to come up sends it then, so a fork never runs on with its parent's SSH host keys.
+- A new VM (create, fork) carries `need_identity:true` until `set_identity` has succeeded once. If the agent of a copy (a fork, or a create from a snapshot or template) answers but `set_identity` fails, the copy is stopped and goes to `error`, so it does not run on with its source's SSH host keys; the next start sends `set_identity` again. A copy whose agent never answers does run on, with `agent_ready:false` and the keys of its source, because boatd cannot reach it.
 
 ### Admission and storage limits
 
@@ -469,7 +471,7 @@ Backups: restic cannot forget one tenant, so data a tenant deletes stays in the 
 ### Reconcile and restart
 
 - On startup, boatd reads every `vm.json`:
-  - a VM in `running` whose firecracker PID is alive (checked through `/proc/<pid>/cmdline`, which contains the VM id) is re-adopted;
+  - a VM in `running` whose firecracker PID is alive (checked through `/proc/<pid>/cmdline`, which contains the VM id) is re-adopted. The last boatd may have left it paused for a dump, so boatd resumes it, and tries every 20 s for as long as Firecracker lives (one that still writes a dump answers nothing until it is done). It never kills a VM for being slow and logs each failed try. Between tries the VM's lock is free, so a stop with `force` or a delete ends it;
   - a VM in any other active state is killed and marked `stopped`. Half-written snapshots are deleted. `has_snapshot` is set only when both files exist. A VM whose disk is missing goes to `error`.
 - VM cgroups live under `cgroupParent` (default `boat-vms`, at the cgroup root), outside boatd's unit, so a boatd crash under `KillMode=mixed` touches neither the VMs nor their memory, and the next boatd re-adopts them.
 - A VM that was running but whose process is gone (a host crash, or a `cgroupParent` inside the unit) gets `resume_on_boot` and cold-boots from its disk (`resumeCrashed`, default on). A VM the user stopped stays stopped.

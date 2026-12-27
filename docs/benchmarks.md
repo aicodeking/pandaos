@@ -119,7 +119,7 @@ A trusted cold create (`warmPool` off, AMD EPYC 9V74, the same trusted run) went
 | Trusted, `warmPool` and `uffdRestore` off (same run) | AMD EPYC 7763 | 21 | 32,885 → 33,070, 1.01x [0.97-1.03] | 36,911 → 41,686, 1.13x [0.90-1.54] |
 | Untrusted, cold boots, no pager (same run) | Intel Xeon 8370C | 21 | 51,179 → 50,344, 0.98x [0.87-1.05] | 67,024 → 67,758, 1.01x [0.93-1.07] |
 
-The 0.85x random write seen once before is real, and `uffdRestore` causes it: a VM whose memory the pager
+`uffdRestore` causes the slower random writes: a VM whose memory the pager
 copies in writes 4 KiB blocks at random 0.69-0.82x as fast as on `main`; with the option off it is as fast.
 In the second run the head samples split in two: 9 of 24 near base (33-35k IOPS), the rest at 26-30k.
 
@@ -127,8 +127,9 @@ We then compared VMs with and without the pager on one boatd of one commit, with
 ([run 52011675561](https://github.com/AICodeKing/pandaos/actions/runs/52011675561), AMD EPYC 9V74, 4 blocks of
 four VMs): 24,280 against 32,831 IOPS, **0.80x** [0.76-0.93]. So the loss is the pager's and not another
 change's. **We have not found the cause.** Ruled out: the pages the pager write-protects (0.67x [0.62-0.69] with
-none), the pager's CPU use (under 1 s per VM), and a busy host (58-72% idle). VMs are either fast or slow:
-13 of 18 with the pager were below 26,000 IOPS, and 2 of 22 without it. A smaller writer at about 14k IOPS
+none), the pager's CPU use (under 1 s per VM), and a busy host (58-72% idle). VMs are either fast or slow.
+Below 26,000 IOPS were 5 of 9 VMs with the shipped pager and 1 of 11 without one. In a second stack, where a
+diagnostic mode that we do not ship copied every page writable, it was 8 of 9 with the pager and 1 of 11 without. A smaller writer at about 14k IOPS
 showed only 0.97x ([kernel-bench 51959961488](https://github.com/AICodeKing/pandaos/actions/runs/51959961488), 60 VMs per side).
 
 **Idle RAM per VM** after 60 s without a request: the VM cgroup's anonymous memory plus its pager, median in MiB.
@@ -155,7 +156,7 @@ file, without a pager; [run 52011718228](https://github.com/AICodeKing/pandaos/a
 
 ### What we missed
 
-- **Cold creates are 1.33-1.35x faster, not 2x.** About one in ten took 9-14 s before and after.
+- **Cold creates are 1.33-1.35x faster, not 2x.** The first create of every round took 9-14 s, before and after: 3 of 21 per side in each of these runs, and none of the others did. The cause is unknown.
 - **Fork is about 2x at best with untrusted tenants** (1.84x, then 2.05x [1.71-2.34]) and 1.84x with `warmPool` off.
 - **Idle RAM grew far more than our 5% limit** for every VM that was restored from memory. This comes from `uffdRestore` and is an [accepted exception](boat.md#speed-and-ram).
 - **Create from a snapshot of a cold-booted VM gains little: 1.13x [0.98-1.21].** Nothing has recorded which memory the VM needs. With the pager this was 0.82x on an Intel runner, but 1.09x and 1.55x on two AMD runners, so mapping the file instead ends a loss on one CPU and probably gives up some gain on others. Not measured again on Intel. The first resume of a VM that was never saved before follows the same rule and was not measured on its own.

@@ -21,7 +21,8 @@ switch that existed for this run only). 20 VMs per stack; the first VM of each s
 
 With 4 blocks the interval is little more than the range of the blocks.
 
-The samples form two groups. Below 26,000 IOPS: 13 of 18 VMs with the pager, 2 of 22 without.
+The samples form two groups. Below 26,000 IOPS: 5 of 9 VMs with the shipped pager, 8 of 9 with every
+page writable (a diagnostic mode), and without a pager 1 of 11 in each stack.
 So a VM without a pager can be as slow, and one with it as fast; the pager changes how often.
 
 One more VM of each kind was profiled during 13 s of its random write (shipped / all writable):
