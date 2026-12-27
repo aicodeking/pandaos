@@ -56,7 +56,8 @@ export function fmtCmd(cmd) {
 export function vmActions(state, envError = "") {
   return {
     start: state === "stopped" || state === "error" || (state === "running" && Boolean(String(envError ?? "").trim())),
-    stop: state === "running",
+    // stopping: a stop that could not save the memory may leave it there. Beside a healthy stop, boatd makes a second one wait.
+    stop: state === "running" || state === "stopping",
     fork: state === "running" || state === "stopped",
     resize: state === "running" || state === "stopped",
     remove: !["creating", "stopping", "starting", "forking"].includes(state),

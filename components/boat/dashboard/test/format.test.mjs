@@ -42,6 +42,8 @@ test("fmtCmd", () => {
 test("vmActions follows the state machine", () => {
   assert.deepEqual(vmActions("running"), { start: false, stop: true, fork: true, resize: true, remove: true });
   assert.deepEqual(vmActions("stopped"), { start: true, stop: false, fork: true, resize: true, remove: true });
+  // A stop that could not save the memory may leave the VM here: stopping again is the way out.
+  assert.deepEqual(vmActions("stopping"), { start: false, stop: true, fork: false, resize: false, remove: false });
   assert.deepEqual(vmActions("creating"), { start: false, stop: false, fork: false, resize: false, remove: false });
   assert.deepEqual(vmActions("error"), { start: true, stop: false, fork: false, resize: false, remove: true });
 });
