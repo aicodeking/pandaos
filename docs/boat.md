@@ -313,10 +313,11 @@ journalctl -u boatd | grep -E 'op-timing op=resume|no pager'
 
 `ok=false` marks a failed one. Stages can overlap, so they need not add up to `total_us`.
 
-**If the start failed, read its error** (also in the VM's `error`):
+**If a start or stop failed, read its error** (for a start also in the VM's `error`):
 
 - **"its saved memory is intact, start the VM again to retry"**: nothing is lost.
 - **"may already have run, so it is not loaded again"**: programs that were running are lost, and the next start boots from the disk. The error adds "files on the disk are intact" only if the failed try wrote nothing to the disk. If it does not say so, the disk is as after a power cut. The old memory waits in the VM's `kept/` directory on the host until the next memory save, `fresh_boot` or deletion.
+- **A stop was refused with "memory not saved" (HTTP 507)**: the VM was not stopped and runs on with its programs. Free disk space, then stop it again. A forced stop ends it without its memory. If the error also says "the vm is left paused", the VM does not run: stop it again.
 - **"the vm's memory was saved but not put in place"**: the last stop could not rename a file. The memory is still there and the next start tries again.
 
 **What boatd does on its own.** If Firecracker dies during a resume, boatd loads the same memory a second time only when it can show that the first try did nothing: the guest answered nobody, sent no network packet and wrote nothing to its disk. The second try never uses the pager, so a pager that fails does not cost the VM its memory. If Firecracker refuses to load the memory file at all, the VM boots from its disk and the memory goes to `kept/`. Details: [PROTOCOL.md](../components/boat/PROTOCOL.md#a-resume-that-dies).
@@ -444,7 +445,26 @@ These cover what the providers' SDKs and the harnesses `boat prompt` drives (Cla
 - **Pending reboot.** `boat-reboot-check` (hourly) compares the booted kernel, initrd and modules, and boatd plus its config and Firecracker paths, with the installed ones. It logs `boat: reboot pending (changed: ...)`, writes `/run/boat/reboot-pending` and exports `boat_reboot_pending` (0/1) with a `reason` label.
 - **Maintenance window.** With `maintenance.reboot = true`, a timer (`onCalendar`, default Sunday 04:00, ±10 min) applies what `boat-reboot-check` reports pending (`onlyWhenPending = false` acts every time). With `maintenance.action = "auto"` (default) a pending change of boatd or Firecracker only restarts `boatd.service`, and the host stays up; any other pending change (a new kernel) reboots. `action = "reboot"` always reboots. Both drain on their own: stopping boatd pauses and memory-snapshots every running VM (`stopTimeoutSec`), and the new boatd resumes them, with processes, tmux sessions and open files intact. TCP connections into VMs drop. `boat_maintenance_window_enabled` and `boat_maintenance_last_run_timestamp_seconds{action}` are exported for node-exporter.
 - **Manual:** `sudo systemctl restart boatd` applies a new boatd without a reboot (VMs snapshot and resume); `sudo reboot` for a kernel.
-- **Rollback:** pick the previous generation in the boot menu, or `sudo nixos-rebuild switch --rollback`. VM state on `/var/lib/boat` is independent of the system generation.
+- **Rollback:** pick the previous generation in the boot menu, or `sudo nixos-rebuild switch --rollback`. VM state on `/var/lib/boat` is not part of the generation: it stays as the newer boatd left it. Before you go back to a boatd from before `uffdRestore`, see the next section.
+
+### Before you go back to an older boatd
+
+A boatd from before `uffdRestore` reads the VMs, but it ignores what the newer one noted about some of them. List those while the newer boatd still runs:
+
+```sh
+sudo sh -c 'grep -lE "\"(snap_pending|need_identity|spare)\": true|may already have run" /var/lib/boat/vms/*/vm.json'
+```
+
+The directory name is the VM's id. No output means that you can go back. What the older boatd does with a VM that is listed:
+
+| `vm.json` has | What the older boatd does |
+|---|---|
+| `snap_pending` | Its next start boots from the disk and deletes the saved memory, without an error |
+| `need_identity` | It starts the copy with the SSH host keys and machine-id of its source |
+| `may already have run` | If the old memory is still in place, it loads it a second time over a disk that has moved on, which can damage the file system |
+| `spare` | Nothing to do if boatd stops normally: it removes its spares. After a crash, one stays as a `forking` VM and holds its RAM until you delete it |
+
+Start each listed VM once with the newer boatd (stop it first if it runs), or delete it. Then run the command again. A `kept/` directory in a VM's directory does no harm: the older boatd neither reads nor clears it, so it takes disk space until the VM is deleted.
 
 ## Backups
 

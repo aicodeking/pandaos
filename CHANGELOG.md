@@ -21,6 +21,29 @@ All notable changes to PandaOS are documented here. The format follows
 - [Agent setup runbook](AGENT_SETUP.md) A2 covers T3 Code Connect and direct T3 Code access over
   an SSH tunnel or Tailscale.
 
+### Changed
+
+- **boat starts VMs from memory faster, for more idle RAM.** `uffdRestore` is on by default: a start,
+  fork or create from memory copies in what the VM used last time. On one trusted runner a resume took
+  0.485 s instead of 1.546 s and a fork 1.318 s instead of 2.866 s. It has two costs. An idle VM that
+  was restored holds more RAM (trusted defaults: 129 instead of 31 MiB after a resume, 200 instead of
+  50 MiB after a create). Random 4 KiB writes in such a VM ran at 0.69-0.82x of the old speed. Switch it
+  off with `services.boat.boatdSettings.uffdRestore = false;`. See
+  [who should turn it off](docs/boat.md#who-should-turn-uffdrestore-off) and the
+  [measurements](docs/benchmarks.md#boat-vms-speed-against-the-previous-main).
+- A stop of a boat VM whose memory cannot be saved answers 507 and the VM keeps running. Free disk space
+  and stop it again, or stop it with force to end it without its memory.
+- Going back to an older boatd needs a [check of the VMs](docs/boat.md#before-you-go-back-to-an-older-boatd) first.
+
+### Fixed
+
+- A client that disconnects no longer cancels a boat start, resume, fork or create that is under way.
+  Before, that could lose the VM's running programs, leave a copy with the identity of its source, or
+  delete the shared warm template.
+- The dashboard offers *Stop* for a VM that is left in `stopping`.
+- The boat guest agent still starts after a Python upgrade inside the VM. This needs a new guest image;
+  existing VMs keep their agent unit.
+
 ## [0.2.0] - 2026-11-22
 
 ### Added
