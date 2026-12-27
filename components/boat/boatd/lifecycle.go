@@ -496,8 +496,8 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 	}
 	root := m.root(id)
 	t0 := time.Now()
-	snap := false
-	if !force {
+	snap, gone := false, !force && m.vmmEnded(id) // gone: its VMM ended by itself
+	if !force && !gone {
 		err = m.checkFloor(uint64(v.MemMiB) << 20) // a diff is usually far smaller; plan for a full one
 		if m.cfg.HugePages {
 			err = errHugePages // a memory file it could not restore: shut down instead
@@ -505,10 +505,10 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 		dumped := false // tried and failed, as opposed to refused by the floor (which stops cold)
 		if err == nil {
 			v, err = m.takeSnapshot(ctx, v, false) // syncSnapshot flushes mem and vmstate behind the call
-			dumped = true
+			dumped, gone = true, err != nil && m.vmmEnded(id)
 		}
 		snap = err == nil
-		if !snap && dumped && reason != shutdownReason && (reason != "ttl" || ctx.Err() != nil) {
+		if !snap && !gone && dumped && reason != shutdownReason && (reason != "ttl" || ctx.Err() != nil) {
 			// Someone can retry (the caller, or the next idle tick): keep the guest and
 			// its memory rather than lose them to a full disk or team quota (EDQUOT).
 			// dumpSnapshot left it paused and its files dropped; failSnapshot makes the
@@ -519,6 +519,7 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 			rerr := resumeAfterSnapshot(rctx, newFC(filepath.Join(root, apiSock)))
 			cancel()
 			if rerr != nil {
+				gone = m.vmmEnded(id)
 				rerr = fmt.Errorf("the vm is left paused, stop it again (force: without its memory): %w", rerr)
 			} else {
 				m.resets.fire(id) // the dump reset the guest's vsock connections
@@ -530,9 +531,11 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 			if rerr != nil {
 				log.Printf("%s: resume after a failed stop: %v", id, rerr)
 			}
-			return v, errors.Join(errf(http.StatusInsufficientStorage, "stop: memory not saved (free disk space and retry, or stop with force to discard its memory): %v", err), rerr)
+			if !gone {
+				return v, errors.Join(errf(http.StatusInsufficientStorage, "stop: memory not saved (free disk space and retry, or stop with force to discard its memory): %v", err), rerr)
+			}
 		}
-		if !snap {
+		if !snap && !gone {
 			// No snapshot and no retry (below the disk floor, huge pages, boatd exiting, a TTL):
 			// let the guest flush its disk and reboot (= exit) instead.
 			log.Printf("%s: no snapshot, shutting down cold: %v", id, err)
@@ -549,8 +552,16 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 			}
 		}
 	}
+	lost := ""
+	if gone {
+		lost = m.whyEnded(id)
+		log.Printf("%s: stop (%s): no snapshot: %s", id, reason, lost)
+	}
 	t1 := time.Now()
 	m.killWait(id, v.PID)
+	if gone && m.setAside(id) { // as in watch
+		lost = errMayHaveRun.Error()
+	}
 	m.dumpDone(id) // its cgroup is gone with the VMM; no setMemLimits follows a stop
 	t2 := stage(ctx, "stop.kill", t1)
 	var pending error
@@ -574,6 +585,8 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 		x.State, x.PID, x.HasSnapshot, x.SnapSynced, x.AgentReady, x.ExpiresAt = Stopped, 0, snap, false, false, nil
 		if x.SnapPending = pending != nil; x.SnapPending {
 			x.Error = pending.Error()
+		} else if lost != "" {
+			x.Error = lost
 		}
 		if resumeOnBoot {
 			x.ResumeOnBoot = true
@@ -924,7 +937,7 @@ func (m *Manager) releaseCopy(ctx context.Context, id string, env map[string]str
 		restore = false
 	}
 	v, err = m.update(id, "", func(x *VM) {
-		x.PendingCopy, x.CopyReady = false, false
+		x.PendingCopy, x.CopyReady, x.NeedIdentity = false, false, true // an older boatd did not write need_identity
 		if freshBoot {
 			x.HasSnapshot, x.SnapSynced = false, false
 		}

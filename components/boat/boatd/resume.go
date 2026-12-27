@@ -404,7 +404,11 @@ func (m *Manager) hostRebooted() bool {
 }
 
 func (m *Manager) noteHostBoot() {
-	if err := os.WriteFile(filepath.Join(m.cfg.StateDir, hostBoot), bootID(), 0o600); err != nil {
+	if !m.hostRebooted() {
+		return
+	}
+	// Never in place: a full disk would leave it empty, and good memory would be dropped.
+	if err := writeFileAtomic(filepath.Join(m.cfg.StateDir, hostBoot), bootID(), 0o600); err != nil {
 		log.Printf("%s: %v (the next start takes the host for rebooted)", hostBoot, err)
 	}
 }
@@ -425,7 +429,8 @@ func (m *Manager) failUp(id string, err error, state State, syncNet bool) (VM, e
 	return VM{}, errors.Join(ferr, uerr)
 }
 
-// bootNew starts a freshly materialized VM and gives the guest its identity.
+// bootNew starts a freshly materialized VM. It gives the guest its identity if v needs one
+// (need_identity): every new VM, copy and spare does.
 func (m *Manager) bootNew(ctx context.Context, v VM, restore bool, env map[string]string) (VM, error) {
 	return m.bootNewSync(ctx, v, restore, env, true)
 }

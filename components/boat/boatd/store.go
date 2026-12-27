@@ -153,6 +153,10 @@ func writeJSONAtomic(path string, v any, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
+	return writeFileAtomic(path, append(b, '\n'), mode)
+}
+
+func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
@@ -163,7 +167,7 @@ func writeJSONAtomic(path string, v any, mode os.FileMode) error {
 		f.Close()
 		return err
 	}
-	if _, err := f.Write(append(b, '\n')); err != nil {
+	if _, err := f.Write(b); err != nil {
 		f.Close()
 		return err
 	}

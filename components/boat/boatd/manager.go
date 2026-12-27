@@ -1444,7 +1444,9 @@ func (m *Manager) reconcile() error {
 		}
 		alive := v.PID > 0 && m.procs.Alive(v.PID, v.ID)
 		if alive && v.State == Running {
-			alive = m.adoptPager(v.ID, v.PID)
+			if alive = m.adoptPager(v.ID, v.PID); !alive {
+				v.Error = errPagerEnded
+			}
 		}
 		if alive && v.State == Running {
 			v = m.dropCutDump(v)
@@ -1586,6 +1588,7 @@ func (m *Manager) watch(id string, pid int, done <-chan struct{}) {
 		return
 	}
 	log.Printf("%s: firecracker pid %d exited on its own (cgroup oom_kill %d)", id, pid, m.oomKills(id))
+	why := m.whyEnded(id)
 	m.procs.Kill(pid) // never leave a VM running behind a "stopped" record
 	delVMNet(m.run, v)
 	aside := m.setAside(id) // adopted, and dead before its guest answered
@@ -1596,6 +1599,8 @@ func (m *Manager) watch(id string, pid int, done <-chan struct{}) {
 		v.State, v.PID, v.HasSnapshot, v.AgentReady = Stopped, 0, false, false
 		if aside {
 			v.Error = errMayHaveRun.Error()
+		} else if why != "" {
+			v.Error = why
 		}
 	}); err != nil {
 		log.Printf("%s: %v", id, err)

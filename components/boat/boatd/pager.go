@@ -127,8 +127,45 @@ func (m *Manager) watchPager(id string, vmm int, done <-chan struct{}) {
 	}
 	if m.procs.Alive(vmm, id) {
 		log.Printf("%s: the pager died; killing firecracker pid %d, which cannot run without it; its log ends: %q", id, vmm, tailOf(filepath.Join(m.vmDir(id), "firecracker.log"), 600))
+		// Before the kill, which wakes watch: it records what whyEnded says.
+		if _, err := m.update(id, "", func(x *VM) {
+			if x.PID == vmm {
+				x.Error = errPagerEnded
+			}
+		}); err != nil {
+			log.Printf("%s: %v", id, err)
+		}
 		m.procs.Kill(vmm)
 	}
+}
+
+const (
+	programsLost  = ": the programs that were running in the vm are lost"
+	errPagerEnded = "its memory pager ended, and firecracker cannot run without it" + programsLost
+)
+
+// vmmEnded reports whether the VM's VMM is gone for sure: Alive also says no when /proc
+// cannot be read, and a stop must not drop the memory of a live guest.
+func (m *Manager) vmmEnded(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return isClosed(m.dones[id])
+}
+
+// whyEnded says why a VMM that boatd did not stop has ended; "": its guest shut down. The
+// log has the guest's console too, so a guest can choose this text, for its own VM only.
+func (m *Manager) whyEnded(id string) string {
+	said := tailOf(filepath.Join(m.vmDir(id), "firecracker.log"), 4096)
+	if strings.Contains(said[max(strings.LastIndex(said, "Running Firecracker"), 0):], "Firecracker exiting successfully") {
+		return ""
+	}
+	if v, _ := m.get(id); v.Error == errPagerEnded {
+		return v.Error
+	}
+	if m.oomKills(id) > 0 { // since the VM was made, so maybe in an earlier run
+		return "firecracker ended unexpectedly, perhaps out of memory" + programsLost
+	}
+	return "firecracker ended unexpectedly" + programsLost
 }
 
 func tailOf(path string, n int64) string {
