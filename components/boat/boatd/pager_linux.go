@@ -616,13 +616,33 @@ func (p *pager) serveFault(f pageFault, wait bool) syscall.Errno {
 // unprotect lets the guest write to the pages at addr, and wakes it. Pages that are not
 // there stay so.
 func (p *pager) unprotect(addr, length uint64, wait bool) syscall.Errno {
+	var short time.Time
 	for {
 		_, e := p.ioctl(uffdioUnprotect, addr, length)
+		if e == syscall.ENOMEM {
+			e = p.noMemory(&short, wait)
+		}
 		if e != syscall.EAGAIN || !wait {
 			return e
 		}
 		time.Sleep(pagerRetry) // a remove is unread, as in fill
 	}
+}
+
+// noMemory is the answer to a call for which the kernel had no memory, first at since: to try
+// again (EAGAIN), as after an unread remove, until that has lasted for p.patience. Only a
+// caller that may wait sleeps here, so serve still sees the VMM's end at once.
+func (p *pager) noMemory(since *time.Time, wait bool) syscall.Errno {
+	if since.IsZero() {
+		*since = time.Now()
+	}
+	if time.Since(*since) >= p.patience {
+		return syscall.ENOMEM
+	}
+	if wait {
+		time.Sleep(time.Millisecond)
+	}
+	return syscall.EAGAIN
 }
 
 // fill gives length bytes at offset at of r their content: the file's, or zeros once the
@@ -632,6 +652,7 @@ func (p *pager) unprotect(addr, length uint64, wait bool) syscall.Errno {
 func (p *pager) fill(r guestRegion, at, length, mode uint64, pass, wait bool) (n uint64, e syscall.Errno) {
 	p.source.RLock()
 	defer p.source.RUnlock()
+	var short time.Time // since when there has been no memory for the next page
 	for n < length {
 		src := p.mem.run(r.Offset+at+n, length-n)
 		// Reads the pages from the disk before mu is taken. An error shows again in the copy.
@@ -639,6 +660,11 @@ func (p *pager) fill(r guestRegion, at, length, mode uint64, pass, wait bool) (n
 		for done := uint64(0); done < uint64(len(src)); {
 			got, e := p.tryFill(r, at+n, src[done:], mode)
 			done, n = done+got, n+got
+			if e == syscall.ENOMEM {
+				e = p.noMemory(&short, wait)
+			} else {
+				short = time.Time{}
+			}
 			switch {
 			case e == syscall.EAGAIN && got == 0 && !wait:
 				return n, e
