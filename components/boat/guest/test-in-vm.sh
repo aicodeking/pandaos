@@ -308,6 +308,10 @@ for k in sys.argv[2:]: v=v[k]
 print(v)' "$@"; }
 reply=$(boat '{"op":"cmd_start","argv":["sh","-c","id -un; echo $HOME; echo started; exec sleep 1000"]}') || fail "cmd_start: $reply"
 cid=$(jget "$reply" cmd_id)
+# As after a python upgrade: the bytecode of the image does not fit, so the agent runs from source.
+[[ -z $(vexec 30 root find /usr/local/lib/boat ! -type l \( ! -user root -o -perm /022 \)) ]] || fail "agent files that others may write"
+vexec 30 root sh -c 'set -- /usr/local/lib/boat/__pycache__/boat-agent.*.pyc && test -s "$1" && printf "\0\0\0\0" | dd of="$1" conv=notrunc status=none' >/dev/null \
+  || fail "no compiled agent"
 vexec 30 root systemctl restart boat-agent.service >/dev/null 2>&1 || true
 for _ in $(seq 30); do boat '{"op":"health"}' >/dev/null 2>&1 && break; sleep 1; done
 reply=$(boat "{\"op\":\"cmd_status\",\"cmd_id\":\"$cid\"}") || fail "cmd_status: $reply"

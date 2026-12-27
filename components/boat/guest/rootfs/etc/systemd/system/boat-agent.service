@@ -11,8 +11,9 @@ Before=shutdown.target
 Requires=boat-managed-env.service
 
 [Service]
-# The compiled agent (Dockerfile). -S: the stdlib only, no site-packages.
-ExecStart=/usr/bin/python3 -I -S /usr/local/lib/boat/boat-agent.pyc
+# Imported, so that python takes the bytecode the Dockerfile made, or compiles the source if
+# that is another version's (a distribution upgrade). -S: the stdlib only, no site-packages.
+ExecStart=/usr/bin/python3 -I -S -c 'import sys; sys.path.insert(0, "/usr/local/lib/boat"); __import__("boat-agent").main(sys.argv[1:])'
 Restart=always
 RestartSec=1
 # Killing the agent must not kill exec'd jobs or the desktop.

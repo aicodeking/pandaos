@@ -5,7 +5,12 @@ import importlib.machinery
 import json
 import os
 import pwd
+import re
+import shlex
+import shutil
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1365,6 +1370,48 @@ class ManagedEnvSetupTest(unittest.TestCase):
         self.helper.prepare(image_setup=True)
         self.assertTrue((self.helper.BOAT_DIR / "env").is_symlink())
         self.assertFalse((self.helper.RUN_DIR / "boat").exists())
+
+
+class UnitStartTest(unittest.TestCase):
+    """boat-agent.service's command, on files prepared by the Dockerfile's compile step."""
+
+    GUEST = Path(HERE).parent
+    LIB = "/usr/local/lib/boat"
+
+    def start(self, spoil):
+        unit = (self.GUEST / "rootfs/etc/systemd/system/boat-agent.service").read_text()
+        cmd = re.search(r"^ExecStart=(.*)$", unit, re.M).group(1)
+        compile_step = re.search(r"python3 -I -c '(import py_compile[^']*)'", (self.GUEST / "Dockerfile").read_text()).group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("boat-agent.py", "boat_ops.py"):
+                shutil.copy(os.path.join(HERE, name), tmp)
+            subprocess.run([sys.executable, "-I", "-c", compile_step.replace(self.LIB, tmp)], check=True)
+            compiled = list(Path(tmp).rglob("*.pyc"))
+            self.assertEqual(len(compiled), 2)
+            if spoil:
+                for f in compiled:
+                    f.write_bytes(b"\0\0\0\0" + f.read_bytes()[4:])
+            argv = shlex.split(cmd.replace(self.LIB, tmp))
+            self.assertEqual(argv[0], "/usr/bin/python3")
+            p = subprocess.Popen([sys.executable, "-v"] + argv[1:] + ["--tcp", "127.0.0.1:0"], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            try:
+                out = []
+                for line in p.stderr:  # ends with the process if it cannot start
+                    out.append(line)
+                    if "listening on" in line:
+                        return "".join(out)
+                self.fail("the agent did not start: " + "".join(x for x in out if not x.startswith("#"))[-600:])
+            finally:
+                p.kill()
+                p.wait()
+                p.stderr.close()
+
+    def test_matching_bytecode_is_used(self):
+        self.assertRegex(self.start(spoil=False), r"boat-agent\S*\.pyc'? matches ")
+
+    def test_bytecode_of_another_python_is_not(self):
+        self.assertNotRegex(self.start(spoil=True), r"boat-agent\S*\.pyc'? matches ")
 
 
 if __name__ == "__main__":

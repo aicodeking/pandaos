@@ -105,9 +105,10 @@ starts, before `basic.target`. The agent answers `health`, `reseed`, `set_identi
 to 60 s, then it is refused) for `/run/boat/booted`, which
 `boat-booted.service` makes after `basic.target` and
 the disk resize, so tenant work never sees a half-booted guest or a disk smaller
-than it was given. sshd starts after that unit too. The unit runs the compiled
-`boat-agent.pyc`: after changing `boat-agent.py` in an existing guest, compile it again
-(the `py_compile` line in the Dockerfile) and restart the unit.
+than it was given. sshd starts after that unit too. The unit imports
+`boat-agent.py` as a module: python uses the bytecode in `__pycache__` that the Dockerfile
+made while it fits, and otherwise compiles the source and saves that. So the agent survives a
+python upgrade in the guest, and after a change to `boat-agent.py` a restart of the unit is enough.
 
 Left out of the boot: module loading (the kernel has no modules), generators for things a
 guest never has (LUKS, verity, GPT discovery, hibernation, `systemd.*` debug arguments), and the automount in front of
@@ -468,7 +469,7 @@ and by `boat-agent.service`, so preparation failure blocks normal service startu
 The Docker build calls the same helper with `--image-setup` to discard a legacy
 managed file and install the link without requiring a mounted runtime tmpfs.
 
-For an existing supported guest, install the updated agent (`.py`, `.pyc` and
+For an existing supported guest, install the updated agent (`boat-agent.py` and
 `boat_ops.py`), helper and all four `boat-*` boot units as root during an
 access-suspended maintenance window, enable `boat-managed-env.service` and
 `boat-booted.service`, reload systemd and run the helper before starting

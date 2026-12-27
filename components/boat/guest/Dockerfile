@@ -103,7 +103,7 @@ COPY --from=boat-cli /boat /usr/local/bin/boat
 RUN ln -s boat /usr/local/bin/host \
  && chmod 0440 /etc/sudoers.d/dev && visudo -cf /etc/sudoers.d/dev \
  && chmod 755 /usr/local/lib/boat/boat-agent.py \
- && python3 -I -c 'import py_compile as c; d = "/usr/local/lib/boat/"; h = c.PycInvalidationMode.CHECKED_HASH; c.compile(d + "boat-agent.py", d + "boat-agent.pyc", doraise=True, invalidation_mode=h); c.compile(d + "boat_ops.py", doraise=True, invalidation_mode=h)' \
+ && python3 -I -c 'import py_compile as c; d = "/usr/local/lib/boat/"; h = c.PycInvalidationMode.CHECKED_HASH; c.compile(d + "boat-agent.py", doraise=True, invalidation_mode=h); c.compile(d + "boat_ops.py", doraise=True, invalidation_mode=h)' \
  && chmod 0555 /usr/local/libexec/boat-ssh-authorize \
  && useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin boat-ssh \
  && install -d -m 755 -o root -g root /etc/boat \
