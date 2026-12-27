@@ -42,6 +42,8 @@ type VM struct {
 	sshHelperDigest string // runtime only: sha256 of installed sshPolicyHelper on SSHBootEpoch
 	sshPauseFenced  bool   // runtime only: transient SSH-only pause-fence while awaiting token rotation
 
+	sshReadyBeforeStop bool // runtime only: SSHPolicyReady before a stop that left the VM paused (Stopping)
+
 	ID           string            `json:"id"`
 	Name         string            `json:"name"`
 	Team         string            `json:"team"`

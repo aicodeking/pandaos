@@ -48,6 +48,30 @@ func TestStopOfAVMWhoseVMMDiesDuringTheDump(t *testing.T) {
 	}
 }
 
+// Firecracker's API goes a moment before its process does.
+func TestStopOfAVMWhoseVMMIsStillExiting(t *testing.T) {
+	noResumeRetries(t)
+	for _, reason := range []string{"ttl", shutdownReason} {
+		t.Run(reason, func(t *testing.T) {
+			m, h, v := runningVM(t, nil)
+			h.set(func() {
+				h.failSnap = 1
+				h.onSnap = func(f *fakeFC) { // the process ends with the guest's shutdown op, after the dump has failed
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.lns[0].Close()
+				}
+			})
+			x, err := m.Stop(context.Background(), v.ID, reason)
+			h.set(func() { h.onSnap = nil })
+			if err != nil || x.State != Stopped {
+				t.Fatalf("%+v %v", x, err)
+			}
+			lostIn(t, m, h, v)
+		})
+	}
+}
+
 func TestStopOfAPausedVMWhoseVMMDied(t *testing.T) {
 	noResumeRetries(t)
 	m, h, v := runningVM(t, nil)

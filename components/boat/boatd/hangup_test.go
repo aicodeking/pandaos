@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -270,5 +272,58 @@ func TestASecondStopLeavesAHealthyStopAlone(t *testing.T) {
 			t.Fatalf("force %t: %+v", force, x)
 		}
 		keepsData(t, m, v.ID)
+	}
+}
+
+// A client that leaves during the dump: what it asked for is finished, and its source runs on.
+func TestForkAndSnapshotOutliveTheirClientDuringTheDump(t *testing.T) {
+	for name, run := range map[string]func(context.Context, *Manager, string) (VM, error){
+		"fork": func(ctx context.Context, m *Manager, id string) (VM, error) { return m.Fork(ctx, id, "", "", nil) },
+		"snapshot": func(ctx context.Context, m *Manager, id string) (VM, error) {
+			s, err := m.CreateSnapshot(ctx, id, "s")
+			if err != nil || !s.HasMem {
+				return VM{}, errors.Join(errors.New("no memory in the snapshot"), err)
+			}
+			return m.Create(context.Background(), CreateReq{Team: "t", Snapshot: s.ID})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, h, p := runningVM(t, nil)
+			ctx, hangUp := context.WithCancel(context.Background())
+			defer hangUp()
+			h.set(func() { h.onSnap = func(*fakeFC) { hangUp() } })
+			c, err := run(ctx, m, p.ID)
+			if err != nil || c.State != Running || !c.AgentReady || c.NeedIdentity {
+				t.Fatalf("%+v %v", c, err)
+			}
+			if n := len(h.fcOf(t, m, c.ID).idents); n != 1 {
+				t.Fatalf("%d set_identity, want 1", n)
+			}
+			if x, _ := m.get(p.ID); x.State != Running || h.fc(p.PID).isPaused() || x.DiffOK != m.cfg.DiffSnapshots {
+				t.Fatalf("the source: %+v", x)
+			}
+			keepsData(t, m, c.ID)
+			noLeaks(t, m, h)
+		})
+	}
+}
+
+// Only the caller of a prepare learns the copy's id. If it has gone, nobody can release it.
+func TestPreparedCopyOfAClientThatLeftIsDropped(t *testing.T) {
+	for _, what := range []string{"fork", "snapshots"} {
+		t.Run(what, func(t *testing.T) {
+			m, h, p := runningVM(t, nil)
+			ctx, hangUp := context.WithCancel(context.Background())
+			defer hangUp()
+			h.set(func() { h.onSnap = func(*fakeFC) { hangUp() } })
+			req := httptest.NewRequest("POST", "/v1/vms/"+p.ID+"/"+what+"/prepare", strings.NewReader("{}"))
+			m.routes().ServeHTTP(httptest.NewRecorder(), req.WithContext(ctx))
+			if vms, snaps := m.list(""), m.Snapshots(p.ID); len(vms) != 1 || len(snaps) != 0 {
+				t.Fatalf("left behind: %+v %+v", vms, snaps)
+			}
+			if x, _ := m.get(p.ID); x.State != Running || h.fc(p.PID).isPaused() || x.DiffOK != m.cfg.DiffSnapshots {
+				t.Fatalf("the source: %+v", x)
+			}
+		})
 	}
 }

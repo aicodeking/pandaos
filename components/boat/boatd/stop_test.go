@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,6 +144,63 @@ func TestAStopThatCannotResumeCanBeStoppedAgain(t *testing.T) {
 		}
 		keepsData(t, m, v.ID)
 		noLeaks(t, m, h)
+	}
+}
+
+// A stop takes a VM off the network. When the VM stays after all, it gets back what it had
+// before the first of the failed stops, and no more.
+func TestTheStopThatResumesGivesTheNetworkBack(t *testing.T) {
+	for _, mode := range []string{"standalone", "boat-api", "fenced before", "paused before"} {
+		t.Run(mode, func(t *testing.T) {
+			noResumeRetries(t)
+			m, h := newTestManager(t, func(c *Config) { c.StandaloneSSH = mode == "standalone" })
+			v := mustCreate(t, m, CreateReq{Team: "t"})
+			if mode == "boat-api" || mode == "paused before" {
+				if err := os.Rename(filepath.Join(m.root(v.ID), vsockUDS), filepath.Join(m.root(v.ID), "old")); err != nil {
+					t.Fatal(err)
+				}
+				r := sshPolicyRequest{Version: 1, BootEpoch: v.SSHBootEpoch, HelperB64: b64("helper"), Config: sshPolicyConfig{Version: 1,
+					URL: "https://api.example/v1/vms/" + v.ID + "/ssh/authorize", Token: "lookup", VMID: v.ID, TeamID: v.Team, BootEpoch: v.SSHBootEpoch, Users: []string{"dev"}}}
+				sshPolicyPeer(t, m, v, func(q map[string]any) []map[string]any {
+					if q["op"] != "exec" {
+						return []map[string]any{{"ok": true}}
+					}
+					return sshAttest(r)
+				})
+				if _, err := m.installSSHPolicy(context.Background(), v.ID, r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "paused before" { // a snapshot whose caller has yet to rotate the token
+				if x, _ := m.get(v.ID); m.quarantineSSHPause(x) != nil {
+					t.Fatal("no pause fence")
+				}
+			}
+			before, _ := m.get(v.ID)
+			if before.SSHPolicyReady == (mode == "fenced before") {
+				t.Fatalf("%+v", before)
+			}
+			h.set(func() { h.failSnap, h.failResume = 3, 2 })
+			for range 2 { // both leave it paused
+				if _, err := m.Stop(context.Background(), v.ID, ""); err == nil || !strings.Contains(err.Error(), "left paused") {
+					t.Fatal(err)
+				}
+				if x, _ := m.get(v.ID); x.State != Stopping || x.SSHPolicyReady || !m.isQuarantinedInNft(x) {
+					t.Fatalf("open while it is paused: %+v", x)
+				}
+			}
+			var ae *apiErr
+			if _, err := m.Stop(context.Background(), v.ID, ""); !errors.As(err, &ae) || ae.code != http.StatusInsufficientStorage {
+				t.Fatal(err)
+			}
+			x, _ := m.get(v.ID)
+			if x.State != Running || x.SSHPolicyReady != before.SSHPolicyReady || x.sshPauseFenced != before.sshPauseFenced {
+				t.Fatalf("%+v", x)
+			}
+			if m.isQuarantinedInNft(x) == before.SSHPolicyReady || m.isSSHPausedInNft(x) != before.sshPauseFenced {
+				t.Fatalf("quarantined %t, ssh paused %t", m.isQuarantinedInNft(x), m.isSSHPausedInNft(x))
+			}
+		})
 	}
 }
 

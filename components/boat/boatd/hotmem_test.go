@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -188,6 +189,31 @@ func TestResumeAndForkUseTheHotLayers(t *testing.T) {
 	}
 	if len(m.hot.files) != 0 {
 		t.Fatal("layers kept without uffdRestore")
+	}
+}
+
+// A deleted VM's file gives its space back only once nothing has it open. On a full disk the
+// delete needs that space for its own marker.
+func TestDeleteOnAFullDiskLetsGoOfTheLayers(t *testing.T) {
+	m, _, v := pagedVM(t)
+	rnd := rand.New(rand.NewSource(4))
+	v.MemMiB = 4
+	os.Remove(filepath.Join(m.root(v.ID), memFile)) // sealed
+	if err := os.WriteFile(filepath.Join(m.root(v.ID), memFile), make([]byte, v.MemMiB<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mergeRandom(t, m, v, rnd)
+	if len(m.hot.files) == 0 {
+		t.Fatal("no layers to start with")
+	}
+	m.tombstoneWriteFile = func(string, []byte, os.FileMode) error { return syscall.ENOSPC }
+	open := -1
+	m.syncFSFn = func(string) error { open = len(m.hot.files); return nil }
+	if _, err := m.Delete(context.Background(), v.ID); err != nil {
+		t.Fatal(err)
+	}
+	if open != 0 {
+		t.Fatalf("%d memory files were open when the space was to come back", open)
 	}
 }
 

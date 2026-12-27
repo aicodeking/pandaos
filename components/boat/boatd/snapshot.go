@@ -686,6 +686,13 @@ func (m *Manager) createSnapshotOpts(ctx context.Context, vmID, name string, pen
 	if v.PendingCopy || (v.State != Running && v.State != Stopped) {
 		return Snapshot{}, errf(http.StatusConflict, "vm is %s", v.State)
 	}
+	if err = ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
+	ctx = context.WithoutCancel(ctx) // as in forkOpts
+	if v, err = m.settlePending(v); err != nil {
+		return Snapshot{}, err
+	}
 	noEnv := v.Labels["boat.no_env"] == "1"
 	var snapLabels map[string]string
 	if noEnv {

@@ -132,6 +132,10 @@ func (m *Manager) routes() *http.ServeMux {
 		}
 		pending := strings.HasSuffix(r.URL.Path, "/prepare")
 		v, err := m.forkOpts(r.Context(), r.PathValue("id"), b.Name, b.Team, b.Labels, b.TTLS, pending, pending && b.ReprovisionSSH)
+		if pending && err == nil && r.Context().Err() != nil { // nobody learns its id, so nobody releases it
+			_, err = m.Delete(context.WithoutCancel(r.Context()), v.ID)
+			err = errors.Join(r.Context().Err(), err)
+		}
 		if b.FailFast {
 			err = failFast(err)
 		}
@@ -237,7 +241,11 @@ func (m *Manager) routes() *http.ServeMux {
 			return nil, err
 		}
 		pending := strings.HasSuffix(r.URL.Path, "/prepare")
-		return m.createSnapshotOpts(r.Context(), r.PathValue("id"), b.Name, pending, pending && b.ReprovisionSSH)
+		s, err := m.createSnapshotOpts(r.Context(), r.PathValue("id"), b.Name, pending, pending && b.ReprovisionSSH)
+		if pending && err == nil && r.Context().Err() != nil { // as for a fork
+			err = errors.Join(r.Context().Err(), m.DeleteSnapshot(s.VMID, s.ID))
+		}
+		return s, err
 	}
 	h("POST /v1/vms/{id}/snapshots", snapshot)
 	h("POST /v1/vms/{id}/snapshots/prepare", snapshot)

@@ -488,7 +488,10 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 		return v, errf(http.StatusConflict, "vm is %s", v.State)
 	}
 	originalSSH := v.clone()
-	if v, err = m.update(id, reason, func(x *VM) { x.State = Stopping }); err != nil {
+	if v.State == Stopping { // what it had before the first of the stops that failed
+		originalSSH.SSHPolicyReady = v.sshReadyBeforeStop
+	}
+	if v, err = m.update(id, reason, func(x *VM) { x.State, x.sshReadyBeforeStop = Stopping, originalSSH.SSHPolicyReady }); err != nil {
 		return v, err
 	}
 	if err := m.syncQuarantine(originalSSH); err != nil {
@@ -532,7 +535,7 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 				log.Printf("%s: resume after a failed stop: %v", id, rerr)
 			}
 			if !gone {
-				return v, errors.Join(errf(http.StatusInsufficientStorage, "stop: memory not saved (free disk space and retry, or stop with force to discard its memory): %v", err), rerr)
+				return v, errors.Join(errf(http.StatusInsufficientStorage, "stop: memory not saved. If the disk is full, free space. Then stop it again, or stop with force to discard its memory: %v", err), rerr)
 			}
 		}
 		if !snap && !gone {
@@ -541,7 +544,7 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 			log.Printf("%s: no snapshot, shutting down cold: %v", id, err)
 			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
-			newFC(filepath.Join(root, apiSock)).resume(cctx)
+			rerr := newFC(filepath.Join(root, apiSock)).resume(cctx)
 			agentCall(cctx, filepath.Join(root, vsockUDS), map[string]string{"op": "shutdown"})
 			m.mu.Lock()
 			done := m.dones[id]
@@ -550,6 +553,9 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 			case <-done:
 			case <-time.After(30 * time.Second):
 			}
+			// Its API was gone already: it ended by itself, not because it was asked to.
+			var refused *fcRefused
+			gone = rerr != nil && !errors.As(rerr, &refused) && m.vmmEnded(id)
 		}
 	}
 	lost := ""
@@ -802,6 +808,9 @@ func (m *Manager) forkOpts(ctx context.Context, id, name, team string, labels ma
 	if perr == nil {
 		perr = ctx.Err()
 	}
+	if perr == nil && sameForkParent(p, p2) {
+		p2, perr = m.settlePending(p2)
+	}
 	if perr != nil || !sameForkParent(p, p2) {
 		if perr == nil {
 			perr = errf(http.StatusConflict, "vm changed while it was being forked")
@@ -811,6 +820,9 @@ func (m *Manager) forkOpts(ctx context.Context, id, name, team string, labels ma
 		return VM{}, errors.Join(perr, derr)
 	}
 	p = p2 // freeze the parent as it is now (its snapshot files may have changed)
+	// The fork finishes from here on, whether or not its client waits: a dump thrown away
+	// costs the parent a full one next time. Every step has a limit of its own.
+	ctx = context.WithoutCancel(ctx)
 	unlockC := m.lock(c.ID)
 	defer unlockC()
 	if m.freezeGate != nil {
@@ -1006,6 +1018,7 @@ func (m *Manager) deleteVM(ctx context.Context, id string, syncNet bool) (VM, er
 		// Keep vm.json until the retry: it is still the recovery record while
 		// there is no durable tombstone. Unlink payloads before syncfs so btrfs
 		// commits delayed refs and releases their extents before the retry.
+		m.hot.dropVM(id) // an open file keeps its space
 		for _, f := range []string{vmstate, memFile, diskFile, kernFile} {
 			if uerr := os.Remove(filepath.Join(m.root(id), f)); uerr != nil && !os.IsNotExist(uerr) {
 				log.Printf("%s: delete: reclaiming %s before tombstone retry: %v", id, f, uerr)

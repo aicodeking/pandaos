@@ -75,13 +75,14 @@ func (m *Manager) Resize(ctx context.Context, id string, r ResizeReq) (VM, error
 		return v, errf(400, "disk_gib must not shrink the disk (%d GiB)", v.DiskGiB)
 	}
 	disk := max(v.DiskGiB, s.DiskGiB, r.DiskGiB)
+	hasMem := v.HasSnapshot || v.SnapPending
 	shape := s.VCPU != v.VCPU || s.MemMiB != v.MemMiB
 	switch {
 	case v.State != Running && v.State != Stopped:
 		return v, errf(http.StatusConflict, "vm is %s", v.State)
 	case shape && v.State != Stopped:
 		return v, errf(http.StatusConflict, "stop the VM to change vCPU or RAM; only the disk can grow while it runs")
-	case shape && v.HasSnapshot && !r.DiscardMemory:
+	case shape && hasMem && !r.DiscardMemory:
 		return v, errf(http.StatusConflict, "the stop snapshot cannot change shape: pass discard_memory:true to cold-boot next start")
 	}
 	res, err := m.reserve(v.Team, 0, int64(disk-v.DiskGiB)<<30+int64(s.MemMiB-v.MemMiB)<<20)
@@ -95,20 +96,29 @@ func (m *Manager) Resize(ctx context.Context, id string, r ResizeReq) (VM, error
 			return v, err
 		}
 	}
-	if shape && v.HasSnapshot {
-		os.Remove(filepath.Join(root, vmstate))
-		os.Remove(filepath.Join(root, memFile))
+	if shape && hasMem {
+		// A start goes by the files. So the record forgets the memory first and takes the new
+		// shape last: a crash in between leaves neither lost memory on record nor memory of
+		// another shape on disk.
+		if v, err = m.update(id, "", func(x *VM) {
+			if x.SnapPending {
+				x.Error = ""
+			}
+			x.HasSnapshot, x.SnapSynced, x.SnapPending = false, false, false
+		}); err != nil {
+			return v, err
+		}
+		if err := m.removeMemory(root); err != nil {
+			return v, err
+		}
 	}
 	nv, err := m.update(id, "", func(x *VM) {
 		if r.Size != "" {
 			x.Size = r.Size
 		}
 		x.VCPU, x.MemMiB, x.DiskGiB = s.VCPU, s.MemMiB, disk
-		if shape {
-			x.HasSnapshot, x.SnapSynced = false, false
-		}
 		// A restored guest still believes the old size (a cold boot sees the new one).
-		x.DiskGrown = (x.DiskGrown || disk > v.DiskGiB) && x.HasSnapshot
+		x.DiskGrown = (x.DiskGrown || disk > v.DiskGiB) && (x.HasSnapshot || x.SnapPending)
 	})
 	if err != nil {
 		return nv, err

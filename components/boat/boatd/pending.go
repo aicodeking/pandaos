@@ -30,6 +30,27 @@ func (m *Manager) installState(id string) error {
 	return nil
 }
 
+// settlePending puts such memory in place for a fork or a snapshot of the stopped VM v. If it
+// cannot, they fail: a copy without the memory would look like one of a VM that had none.
+func (m *Manager) settlePending(v VM) (VM, error) {
+	if !v.SnapPending {
+		return v, nil
+	}
+	if err := m.installState(v.ID); err != nil {
+		return v, err
+	}
+	root := m.root(v.ID)
+	nv, err := m.update(v.ID, "", func(x *VM) {
+		x.HasSnapshot = exists(filepath.Join(root, vmstate)) && exists(filepath.Join(root, memFile))
+		x.SnapPending, x.SnapSynced, x.Error = false, false, ""
+	})
+	if err != nil {
+		return v, err
+	}
+	m.startSyncSnapshot(v.ID)
+	return nv, nil
+}
+
 // dropPending gives up such memory after the host went down: nobody had synced it.
 func (m *Manager) dropPending(v VM) (VM, error) {
 	const why = "the host went down before the vm's saved memory was on disk: it is not used, and the next start boots from the disk"
