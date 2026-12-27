@@ -396,7 +396,7 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, tr *trial, syncBefore 
 	}
 	stage(ctx, "vcpus", t)
 	return m.update(v.ID, "", func(x *VM) {
-		x.HasSnapshot, x.Error, x.DiffOK = false, "", m.cfg.DiffSnapshots
+		x.HasSnapshot, x.SnapPending, x.Error, x.DiffOK = false, false, "", m.cfg.DiffSnapshots
 		if x.Spare {
 			return // not running for anybody: see takeSpare
 		}
@@ -457,6 +457,10 @@ func (m *Manager) syncClock(ctx context.Context, sock string) {
 	}
 }
 
+// stopResumeWait bounds the resume after a stop that could not save the memory. The dump has
+// ended or had 10 minutes (newFC), so a Firecracker that answers nothing for this long hangs.
+const stopResumeWait = 2 * time.Minute
+
 func (m *Manager) Stop(ctx context.Context, id, reason string) (VM, error) {
 	return m.stop(ctx, id, reason, false)
 }
@@ -476,7 +480,7 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 	if err != nil || v.State == Stopped {
 		return v, err
 	}
-	if v.State != Running {
+	if v.State != Running && v.State != Stopping { // Stopping, and its lock is free: a stop left it paused
 		return v, errf(http.StatusConflict, "vm is %s", v.State)
 	}
 	originalSSH := v.clone()
@@ -500,14 +504,20 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 			dumped = true
 		}
 		snap = err == nil
-		if !snap && dumped && reason != shutdownReason && reason != "ttl" {
+		if !snap && dumped && reason != shutdownReason && (reason != "ttl" || ctx.Err() != nil) {
 			// Someone can retry (the caller, or the next idle tick): keep the guest and
 			// its memory rather than lose them to a full disk or team quota (EDQUOT).
 			// dumpSnapshot left it paused and its files dropped; failSnapshot makes the
 			// next one Full.
 			log.Printf("%s: stop (%s): memory not saved, VM kept running: %v", id, reason, err)
-			rerr := newFC(filepath.Join(root, apiSock)).resume(ctx)
-			if rerr == nil {
+			// Whoever asked may be gone (ctx): the guest must run again all the same.
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopResumeWait)
+			rerr := resumeAfterSnapshot(rctx, newFC(filepath.Join(root, apiSock)))
+			cancel()
+			if rerr != nil {
+				rerr = fmt.Errorf("the vm is left paused, stop it again (force: without its memory): %w", rerr)
+			} else {
+				m.resets.fire(id) // the dump reset the guest's vsock connections
 				v, rerr = m.update(id, "", func(x *VM) { x.State = Running })
 				if rerr == nil {
 					rerr = m.restoreSSHAfterPause(context.WithoutCancel(ctx), originalSSH)
@@ -522,8 +532,10 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 			// No snapshot and no retry (below the disk floor, huge pages, boatd exiting, a TTL):
 			// let the guest flush its disk and reboot (= exit) instead.
 			log.Printf("%s: no snapshot, shutting down cold: %v", id, err)
-			newFC(filepath.Join(root, apiSock)).resume(ctx)
-			agentCall(ctx, filepath.Join(root, vsockUDS), map[string]string{"op": "shutdown"})
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			newFC(filepath.Join(root, apiSock)).resume(cctx)
+			agentCall(cctx, filepath.Join(root, vsockUDS), map[string]string{"op": "shutdown"})
 			m.mu.Lock()
 			done := m.dones[id]
 			m.mu.Unlock()
@@ -537,15 +549,17 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 	m.killWait(id, v.PID)
 	m.dumpDone(id) // its cgroup is gone with the VMM; no setMemLimits follows a stop
 	t2 := stage(ctx, "stop.kill", t1)
+	var pending error
 	if snap {
-		snap = os.Rename(filepath.Join(root, snapState), filepath.Join(root, vmstate)) == nil
+		pending = m.installState(id)
+		snap = pending == nil
 	}
 	if snap {
 		if err := m.dropKept(id); err != nil {
 			log.Printf("%s: %v", id, err)
 		}
 	}
-	if !snap {
+	if !snap && pending == nil {
 		for _, f := range []string{memFile, vmstate, snapState, snapDiff, memNew} {
 			os.Remove(filepath.Join(root, f))
 		}
@@ -554,12 +568,15 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 	delVMNet(m.run, v)
 	v, err = m.update(id, reason, func(x *VM) {
 		x.State, x.PID, x.HasSnapshot, x.SnapSynced, x.AgentReady, x.ExpiresAt = Stopped, 0, snap, false, false, nil
+		if x.SnapPending = pending != nil; x.SnapPending {
+			x.Error = pending.Error()
+		}
 		if resumeOnBoot {
 			x.ResumeOnBoot = true
 		}
 	})
 	t4 := time.Now()
-	err = errors.Join(err, m.syncNet())
+	err = errors.Join(err, m.syncNet(), pending)
 	log.Printf("%s: stop (%s) snapshot=%dms kill=%dms flush=%dms state=%dms net=%dms", id, map[bool]string{true: "force", false: reason}[force],
 		t1.Sub(t0).Milliseconds(), t2.Sub(t1).Milliseconds(), t3.Sub(t2).Milliseconds(), t4.Sub(t3).Milliseconds(), time.Since(t4).Milliseconds())
 	if snap && bgSync {
@@ -664,10 +681,17 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 			return m.fail(id, derr)
 		}
 	}
+	if v.SnapPending && !freshBoot {
+		if err := m.installState(id); err != nil { // a cold boot would delete the memory
+			_, ferr := m.fail(id, err)
+			_, uerr := m.update(id, "", func(x *VM) { x.State = Stopped })
+			return VM{}, errors.Join(ferr, uerr)
+		}
+	}
 	restore := !freshBoot && exists(filepath.Join(root, vmstate)) && exists(filepath.Join(root, memFile))
 	if restore && m.mayHaveRun(id) {
 		if _, err := m.putAside(id); err != nil { // a cold boot would delete it
-			return m.failUp(id, &resumeErr{false, err}, Stopped, true)
+			return m.failUp(id, &resumeErr{err: err}, Stopped, true)
 		}
 		restore = false
 	}
@@ -689,11 +713,11 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 // a pager, which boatd does not use there, so the start fails and the memory stays in place.
 func (m *Manager) bootRefused(ctx context.Context, v VM, env map[string]string, err error) (VM, error) {
 	if m.cfg.HugePages {
-		return VM{}, &resumeErr{true, err}
+		return VM{}, &resumeErr{intact: true, err: err}
 	}
 	log.Printf("%s: restore refused, cold booting: %v", v.ID, err)
 	if _, aerr := m.putAside(v.ID); aerr != nil {
-		return VM{}, &resumeErr{false, fmt.Errorf("%w; %w", err, aerr)}
+		return VM{}, &resumeErr{err: fmt.Errorf("%w; %w", err, aerr)}
 	}
 	return m.bringUp(ctx, v, env, false, true)
 }
@@ -911,7 +935,7 @@ func (m *Manager) removeMemory(root string) error {
 	if rm == nil {
 		rm = os.Remove
 	}
-	for _, f := range []string{vmstate, memFile} {
+	for _, f := range []string{vmstate, snapState, memFile} {
 		if err := rm(filepath.Join(root, f)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("discard %s: %w", f, err)
 		}

@@ -14,7 +14,7 @@ import (
 //	op-timing op=fork vm=vm-1 ok=true total_us=364000 alloc_us=900 dump.write_us=12000 ...
 //
 // Stages may overlap (some run in parallel), so they need not add up to the total.
-// bench/boatbench/stages.py reads these lines.
+// bench/boatbench/ab.py reads these lines.
 type opTimer struct {
 	op    string
 	start time.Time

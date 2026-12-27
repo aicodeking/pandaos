@@ -81,7 +81,11 @@ func (m *Manager) dumpSnapshot(ctx context.Context, v VM, fsync bool) (bool, uin
 		stopWB = m.startWriteback(filepath.Join(root, memPath))
 	}
 	log.Printf("%s: dump-write generation=%d phase=start unix_ms=%d", v.ID, generation, time.Now().UnixMilli())
-	err = fc.snapshot(ctx, typ, snapState, memPath, fsync)
+	// Not cancelled halfway: Firecracker writes on whoever waits, and answers nothing until it is done.
+	err = fc.snapshot(context.WithoutCancel(ctx), typ, snapState, memPath, fsync)
+	if err == nil {
+		err = ctx.Err()
+	}
 	log.Printf("%s: dump-write generation=%d phase=end unix_ms=%d error=%v", v.ID, generation, time.Now().UnixMilli(), err)
 	stopWB()
 	closeAgentConns(filepath.Join(root, vsockUDS)) // a snapshot resets the guest's vsock conns
@@ -226,12 +230,12 @@ func (m *Manager) mergeDiff(v VM, diff, dst string, diffSynced, cloned bool) err
 	if err == nil {
 		need := touchedRanges(base)
 		if m.pagerOf(v.ID) != 0 { // it logs what the guest really asked for
-			need = readWS(m.vmDir(v.ID)).Need
+			old := readWS(m.vmDir(v.ID)).Need
 			around := int64(wsPage)
-			if len(need) == 0 { // the first resume of a cold boot: keep all that the pager copied
+			if len(old) == 0 { // the first resume of a cold boot: keep all that the pager copied
 				around = pagerCluster
 			}
-			need = append(need, m.pagerFaults(v.ID, around)...)
+			need = append(m.pagerFaults(v.ID, around), old...) // new first: saveWS cuts off the end
 		}
 		saveWS(m.vmDir(v.ID), need, copied)
 		m.keepHot(v.ID, base, diff, dst, copied)

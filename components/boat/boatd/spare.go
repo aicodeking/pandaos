@@ -243,7 +243,9 @@ func (m *Manager) takeSpare(ctx context.Context, r CreateReq, p createPlan) (_ V
 		return v, true, err
 	}
 	stage(ctx, "take", t0)
-	v, err = m.initGuest(ctx, v, r.Env, true, true)
+	if v, err = m.initGuest(ctx, v, r.Env, true, true); err != nil {
+		v, err = m.fail(s.id, err)
+	}
 	return v, true, err
 }
 

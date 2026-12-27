@@ -138,6 +138,9 @@ func TestNoSecondLoadAfterTheGuestDidSomething(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "may already have run") {
 				t.Fatalf("start: %v", err)
 			}
+			if says := strings.Contains(err.Error(), "files on the disk are intact"); says == (name == "written to its disk") {
+				t.Fatalf("intact disk said: %t: %v", says, err)
+			}
 			v, _ := m.get(id)
 			if v.State != Stopped || v.HasSnapshot || hasMemory(m, id) || !isKept(m, id) || !strings.Contains(v.Error, "kept on the host") {
 				t.Fatalf("after the death: %+v, kept %t", v, isKept(m, id))

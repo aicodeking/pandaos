@@ -280,7 +280,7 @@ func TestNoPagerWithoutAWorkingSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	restart(func() {
-		if got, want := readWS(m.vmDir(v.ID)).Need, []pageRange{{0, wsPage}, {at, wsPage}}; !reflect.DeepEqual(got, want) {
+		if got, want := readWS(m.vmDir(v.ID)).Need, []pageRange{{at, wsPage}, {0, wsPage}}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("working set %v, want %v", got, want)
 		}
 	})
@@ -298,8 +298,25 @@ func TestPagerFaultsJoinTheWorkingSet(t *testing.T) {
 	if _, err := m.Stop(context.Background(), v.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	want := []pageRange{{0, wsPage}, {8 << 20, wsPage}, {5 << 20, wsPage}}
+	want := []pageRange{{8 << 20, wsPage}, {5 << 20, wsPage}, {0, wsPage}}
 	if got := readWS(m.vmDir(v.ID)).Need; !reflect.DeepEqual(got, want) {
+		t.Fatalf("working set %v, want %v", got, want)
+	}
+}
+
+// A full working set still takes what this run needed and it lacked; its oldest end goes.
+func TestNewFaultsEnterAFullWorkingSet(t *testing.T) {
+	m, _, v := pagedVM(t)
+	saveWS(m.vmDir(v.ID), []pageRange{{0, wsMaxBytes}}, nil)
+	const at = 2 * wsMaxBytes
+	if err := os.WriteFile(filepath.Join(m.vmDir(v.ID), pagerLog), binary.NativeEndian.AppendUint64(nil, at), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Stop(context.Background(), v.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := []pageRange{{at, wsPage}, {0, wsMaxBytes - wsPage}}
+	if got := loadWS(m.vmDir(v.ID)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("working set %v, want %v", got, want)
 	}
 }

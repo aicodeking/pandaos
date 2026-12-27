@@ -73,6 +73,7 @@ func (m *Manager) startPager(v VM, root string, uid, gid, vmm int) bool {
 		pid, err = m.procs.StartPager(v, root, ws, layers, cluster, uid, gid, vmm)
 	})
 	if err == errNothingToPage {
+		log.Printf("%s: no pager: %v", v.ID, err)
 		return false
 	}
 	if err == nil {

@@ -60,9 +60,10 @@ type VM struct {
 	PublicIP     string            `json:"public_ip,omitempty"`
 	Tap          string            `json:"tap"`
 	PID          int               `json:"pid,omitempty"`
-	HasSnapshot  bool              `json:"has_snapshot"`          // stop snapshot (mem+vmstate) present
-	SnapSynced   bool              `json:"snap_synced,omitempty"` // stop snapshot fsynced: safe after a host crash
-	DiskGrown    bool              `json:"disk_grown,omitempty"`  // tell the guest after its next restore
+	HasSnapshot  bool              `json:"has_snapshot"`           // stop snapshot (mem+vmstate) present
+	SnapSynced   bool              `json:"snap_synced,omitempty"`  // stop snapshot fsynced: safe after a host crash
+	SnapPending  bool              `json:"snap_pending,omitempty"` // a stop saved its memory, but its state is still snapState (pending.go)
+	DiskGrown    bool              `json:"disk_grown,omitempty"`   // tell the guest after its next restore
 	AgentReady   bool              `json:"agent_ready"`
 	NeedIdentity bool              `json:"need_identity,omitempty"`  // a new VM whose guest is still its source: no start may skip set_identity
 	DiffOK       bool              `json:"diff_ok,omitempty"`        // root/mem (or zeros) is a valid base for a diff snapshot

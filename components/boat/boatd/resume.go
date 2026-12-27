@@ -170,6 +170,7 @@ func (m *Manager) endTrial(id string, t *trial) {
 type resumeErr struct {
 	intact bool
 	err    error
+	diskOK bool // the failed run wrote nothing to the disk, and the host did not go down
 }
 
 func (e *resumeErr) Error() string {
@@ -177,7 +178,8 @@ func (e *resumeErr) Error() string {
 		return fmt.Sprintf("resume failed before the guest answered; its saved memory is intact, start the VM again to retry: %v", e.err)
 	}
 	return fmt.Sprintf("resume failed before the guest agent answered, and its saved memory may already have run, so it is not loaded again. "+
-		"The memory is kept on the host until the VM's next memory save, fresh boot or deletion; the next start boots from the disk: %v", e.err)
+		"%sThe memory is kept on the host until the VM's next memory save, fresh boot or deletion; the next start boots from the disk: %v",
+		map[bool]string{true: "Programs that were running are lost; files on the disk are intact. ", false: "Programs that were running are lost. "}[e.diskOK], e.err)
 }
 
 func (e *resumeErr) Unwrap() error { return e.err }
@@ -204,7 +206,7 @@ func (m *Manager) bringUp(ctx context.Context, v VM, env map[string]string, rest
 		died, trace := m.endFailed(v, t)
 		if trace != nil {
 			m.setAside(v.ID) // if it fails, the load mark stays: see putAside
-			return nv, &resumeErr{false, fmt.Errorf("%w (%w)", err, trace)}
+			return nv, &resumeErr{err: fmt.Errorf("%w (%w)", err, trace), diskOK: !errors.Is(trace, errDiskTouched)}
 		}
 		var refused *fcRefused
 		isRefused := errors.As(err, &refused)
@@ -212,7 +214,7 @@ func (m *Manager) bringUp(ctx context.Context, v VM, env map[string]string, rest
 			if isRefused && !t.paged {
 				return nv, err // the VMM said no to the file: another try gets the same answer
 			}
-			return nv, &resumeErr{true, err}
+			return nv, &resumeErr{intact: true, err: err}
 		}
 		log.Printf("%s: the VMM failed before its guest answered or did anything (paged: %t), loading once more from the file: %v", v.ID, t.paged, err)
 	}
@@ -246,25 +248,28 @@ func (m *Manager) endFailed(v VM, t *trial) (died bool, trace error) {
 	return died, trace
 }
 
+// errDiskTouched: the disk may hold writes of the dead run that its guest never finished.
+var errDiskTouched = errors.New("the guest had written to its disk, or may have")
+
 // traces looks for anything the dead run of v's guest left outside its VMM.
 func (m *Manager) traces(v VM, t *trial) error {
 	if v.PID > 0 && m.procs.Alive(v.PID, v.ID) {
-		return errors.New("its VMM does not exit")
-	}
-	if t.heard.Load() {
-		return errors.New("the guest had accepted a connection")
+		return fmt.Errorf("%w: its VMM does not exit", errDiskTouched)
 	}
 	f, err := openJail(filepath.Join(m.root(v.ID), diskFile), os.O_RDONLY)
 	if err != nil {
-		return fmt.Errorf("its disk cannot be checked: %w", err)
+		return fmt.Errorf("%w: it cannot be checked: %w", errDiskTouched, err)
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return fmt.Errorf("its disk cannot be checked: %w", err)
+		return fmt.Errorf("%w: it cannot be checked: %w", errDiskTouched, err)
 	}
 	if st.ModTime().UnixNano() != untouched.Nano() {
-		return errors.New("the guest had written to its disk")
+		return errDiskTouched
+	}
+	if t.heard.Load() {
+		return errors.New("the guest had accepted a connection")
 	}
 	switch n, err := m.procs.TapFrames(v); {
 	case err != nil:
@@ -351,7 +356,7 @@ func (m *Manager) putAside(id string) (bool, error) {
 // dropKept forgets memory that was set aside.
 func (m *Manager) dropKept(id string) error { return os.RemoveAll(filepath.Join(m.vmDir(id), keptDir)) }
 
-var errMayHaveRun = &resumeErr{false, errors.New("boatd or the host went down meanwhile")}
+var errMayHaveRun = &resumeErr{err: errors.New("boatd or the host went down meanwhile")}
 
 // settleAdopted ends the trial of a live VM whose boatd died before its guest answered.
 // The caller holds v's lock.
@@ -450,7 +455,8 @@ const guestInitFactor = 2 // whole guest init, in units of bootTimeoutS
 
 // initGuest waits for the agent, then (new VMs) sets identity, (restores)
 // fixes the clock, and pushes env. An image without an agent still runs:
-// agent_ready stays false. It fails if a restore's VMM ended before the agent answered.
+// agent_ready stays false. It fails if a restore's VMM ended before the agent answered, and
+// if a copy's agent answered but did not take the copy's identity.
 func (m *Manager) initGuest(ctx context.Context, v VM, env map[string]string, identity, restored bool) (VM, error) {
 	// The guest is untrusted and may answer health, then hang on the next op.
 	ctx, cancel := context.WithTimeout(ctx, guestInitFactor*time.Duration(m.cfg.BootTimeoutS)*time.Second)
@@ -475,6 +481,7 @@ func (m *Manager) initGuest(ctx context.Context, v VM, env map[string]string, id
 		m.endTrial(v.ID, t.(*trial))
 	}
 	t1 := stage(ctx, "agent", t0)
+	answered := err == nil
 	if err == nil && identity {
 		m.reseed(ctx, v, sock)
 		stage(ctx, "reseed", t1)
@@ -483,6 +490,9 @@ func (m *Manager) initGuest(ctx context.Context, v VM, env map[string]string, id
 		_, err = agentCall(ctx, sock, m.identityReq(v))
 	}
 	identified := err == nil && identity
+	if copied := restored || v.ParentID != "" || v.FromSnapshot != ""; copied && identity && answered && !identified {
+		return v, fmt.Errorf("the copy did not get an identity of its own, so it does not run on with its source's: %w", err)
+	}
 	t2 := stage(ctx, "identity", t1) // reseed included
 	if err == nil && restored {
 		m.syncClock(ctx, sock)

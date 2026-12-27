@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -421,10 +420,8 @@ func waitPidFile(path string, exited <-chan error) (int, error) {
 	deadline := time.Now().Add(10 * time.Second)
 	bo := newPollBackoff(time.Millisecond, 10*time.Millisecond)
 	for time.Now().Before(deadline) {
-		if b, err := os.ReadFile(path); err == nil {
-			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 0 {
-				return pid, nil
-			}
+		if pid := readPidFile(path); pid > 0 {
+			return pid, nil
 		}
 		rem := time.Until(deadline)
 		if rem <= 0 {

@@ -1412,6 +1412,14 @@ func (m *Manager) reconcile() error {
 			}
 			continue
 		}
+		if v.SnapPending && rebooted {
+			if v, err = m.dropPending(v); err != nil {
+				return err
+			}
+		}
+		if v.State == Stopped && v.SnapPending {
+			continue // the next start puts it in place
+		}
 		if v.State == Stopped && m.mayHaveRun(v.ID) { // the host died before the start's record was durable
 			m.setAside(v.ID)
 			if _, err := m.update(v.ID, "", func(x *VM) { x.HasSnapshot, x.SnapSynced, x.Error = false, false, errMayHaveRun.Error() }); err != nil {
@@ -1447,15 +1455,7 @@ func (m *Manager) reconcile() error {
 				promotedAdopted = true
 			}
 			done := m.procs.Adopt(v.PID, v.ID)
-			go func(v VM) { // a crash may have left them lifted; a new dump owns its limits
-				unlock := m.lock(v.ID)
-				defer unlock()
-				m.unpause(v, done)
-				m.settleAdopted(v, done)
-				if m.dumpGeneration(v.ID) == 0 {
-					m.setMemLimits(v)
-				}
-			}(v)
+			go m.settle(v, done)
 			for _, p := range l2Pins(m.cfg, v) { // a VM started by a boatd without them
 				if err := m.run("", p[0], p[1:]...); err != nil {
 					log.Printf("%s: %v", v.ID, err)
@@ -1472,10 +1472,12 @@ func (m *Manager) reconcile() error {
 			continue
 		}
 		root := m.root(v.ID)
-		for _, f := range []string{snapState, snapDiff, memNew} {
-			os.Remove(filepath.Join(root, f))
+		if !v.SnapPending { // else a start was about to use it
+			os.Remove(filepath.Join(root, snapState))
 		}
-		os.Remove(filepath.Join(m.vmDir(v.ID), memStage))
+		for _, p := range []string{filepath.Join(root, snapDiff), filepath.Join(root, memNew), filepath.Join(m.vmDir(v.ID), memStage)} {
+			os.Remove(p)
+		}
 		// Running, or loaded, or of a time before the host went down: not a memory to trust.
 		aside := (v.State == Running || rebooted || m.mayHaveRun(v.ID)) && m.setAside(v.ID)
 		nv := m.deadState(v)
@@ -1738,10 +1740,11 @@ func (m *Manager) stopAllLimit() int {
 }
 
 // stopAll snapshots every running VM with bounded concurrency (service stop / host reboot).
+// One whose stop is in progress counts: our shutdown cancels the reaper's, which then runs on.
 func (m *Manager) stopAll(ctx context.Context, reason string) {
 	var running []VM
 	for _, v := range m.list("") {
-		if v.State == Running {
+		if v.State == Running || v.State == Stopping {
 			running = append(running, v)
 		}
 	}

@@ -51,6 +51,8 @@ type fakeHost struct {
 	execKilled  map[string]bool    // execs (by argv[0]) the agent reports timed out and killed
 	frames      uint64             // what every tap has counted
 	dieAfter    []func(*fakeFC)    // run by the next loads just before they answer
+	onSnap      func(*fakeFC)      // run by every snapshot create of a paused VM first
+	failIdent   bool               // the agent answers set_identity with an error
 	onUffd      func(*fakeFC) bool // run by every paged load first; true: Firecracker refuses it
 	sockDelay   time.Duration      // the API socket appears this long after the start (a stalled fs)
 }
@@ -403,6 +405,12 @@ func (f *fakeFC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.h.mu.Lock()
+		onSnap := f.h.onSnap
+		f.h.mu.Unlock()
+		if onSnap != nil {
+			onSnap(f)
+		}
+		f.h.mu.Lock()
 		quota := f.h.failSnap > 0
 		if quota {
 			f.h.failSnap--
@@ -611,6 +619,13 @@ func (f *fakeFC) agentConn(c net.Conn) {
 			f.mu.Lock()
 			f.idents = append(f.idents, q)
 			f.mu.Unlock()
+			f.h.mu.Lock()
+			fail := f.h.failIdent
+			f.h.mu.Unlock()
+			if fail {
+				send(map[string]string{"error": "ssh-keygen: No space left on device"})
+				continue
+			}
 			send(map[string]bool{"ok": true})
 		case "get_env":
 			f.mu.Lock()
