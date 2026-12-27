@@ -127,7 +127,8 @@ func TestReleaseOfAnOlderBoatdsCopySetsItsIdentity(t *testing.T) {
 
 func TestHostBootIsReplacedNotRewritten(t *testing.T) {
 	m, _ := newTestManager(t, nil)
-	path, other := filepath.Join(m.cfg.StateDir, hostBoot), filepath.Join(t.TempDir(), "link")
+	path := filepath.Join(m.cfg.StateDir, hostBoot)
+	other := path + ".old" // the same filesystem
 	before, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
