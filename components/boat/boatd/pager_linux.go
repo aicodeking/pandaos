@@ -479,7 +479,7 @@ func (p *pager) populate(ws []pageRange) {
 		go func() {
 			defer copiers.Done()
 			for c := range chunks {
-				if _, e := p.fill(c.r, c.at, c.length, 0, true, true); e != 0 && !harmless(e) {
+				if _, e := p.fill(c.r, c.at, c.length, 0, true, true); e != 0 && !harmless(e) && e != syscall.ENOMEM { // a hint: what the guest needs of it faults
 					p.die(fmt.Errorf("working set: %w", e))
 				}
 			}
