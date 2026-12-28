@@ -399,7 +399,8 @@ perf_idle() { # LABEL COUNT: sum of idle memory after 60 s; sets idle_rss idle_c
 }
 
 perf_ten() { # LABEL: sets ten_s
-  local t ids d; d=$WORK/tmp/ten-$1; rm -rf "$d"; mkdir -p "$d"
+  local t ids d fell; d=$WORK/tmp/ten-$1; rm -rf "$d"; mkdir -p "$d"
+  fell=$(grep -c 'booting it from its disk instead' "$WORK/boatd.log" || true)
   t=$(now)
   local pids=()
   for i in $(seq 10); do perf_vm "t$1$i" >"$d/$i" & pids+=($!); done
@@ -407,7 +408,10 @@ perf_ten() { # LABEL: sets ten_s
   ten_s=$(secs "$t" "$(now)")
   ids=$(cat "$d"/*)
   [ "$(wc -w <<<"$ids")" = 10 ] || fail "$1: not 10 VMs: $ids"
-  echo "$1: 10 concurrent creates ${ten_s}s"
+  # Such a create succeeds, so this is the only place where a Firecracker that ended after the load shows.
+  fell=$(($(grep -c 'booting it from its disk instead' "$WORK/boatd.log" || true) - fell))
+  echo "$1: 10 concurrent creates ${ten_s}s, $fell of them booted cold after the warm template failed"
+  [ "$fell" = 0 ] || { echo "::warning::$1: $fell of 10 creates fell back to a cold boot"; grep 'booting it from its disk instead' "$WORK/boatd.log" | tail -n "$fell"; }
 }
 
 perf_ssh_policy() { # Online SSH policy latency: single VM (ssh_pol_s) and 4-VM coalesced batch (ssh_batch_s)

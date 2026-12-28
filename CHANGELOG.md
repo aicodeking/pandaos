@@ -37,6 +37,8 @@ All notable changes to PandaOS are documented here. The format follows
   that is nearly full: below the free-space floor (`minFreePct`, `minFreeGiB` in
   `services.boat.boatdSettings`) boatd does not try. It shuts the VM down, and its running programs are
   lost. Before you stop a VM, free enough space for its whole RAM above the floor.
+- A create that starts from a warm template no longer fails when Firecracker refuses the template or ends
+  right after it loaded it. The new VM boots from its disk instead, which takes longer, and boatd logs why.
 - Going back to an older boatd needs a [check of the VMs](docs/boat.md#before-you-go-back-to-an-older-boatd) first.
 
 ### Fixed

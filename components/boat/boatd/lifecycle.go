@@ -219,13 +219,31 @@ func (m *Manager) finishCreateSync(ctx context.Context, v VM, p createPlan, allo
 	t1 := time.Now()
 	unlock := m.lock(v.ID)
 	defer unlock()
+	var nv VM
 	steps, err := m.materialize(v, p.src, p.restore, p.sameTeam)
-	if err != nil {
-		return m.failSync(v.ID, err, syncNet)
+	if err == nil {
+		stage(ctx, "materialize", t1)
+		log.Printf("%s: create alloc=%dms materialize=%dms (%s)", v.ID, allocT.Milliseconds(), time.Since(t1).Milliseconds(), steps)
+		defer m.bootIO()()
+		nv, err = m.bringUp(ctx, v, p.env, p.restore, syncNet)
+	} else {
+		err = templateErr(p, err)
 	}
-	stage(ctx, "materialize", t1)
-	log.Printf("%s: create alloc=%dms materialize=%dms (%s)", v.ID, allocT.Milliseconds(), time.Since(t1).Milliseconds(), steps)
-	return m.bootNewSync(ctx, v, p.restore, p.env, syncNet)
+	if err != nil && canBootCold(ctx, v, p, err) {
+		nv, err = m.bootColdInstead(ctx, v, p, err, syncNet)
+	}
+	if err == nil {
+		return nv, nil
+	}
+	_, err = m.failUp(v.ID, err, Error, syncNet)
+	var cold *coldBootErr
+	if errors.As(err, &cold) {
+		unlock()
+		if _, derr := m.deleteVM(context.WithoutCancel(ctx), v.ID, syncNet); derr != nil {
+			log.Printf("%s: deleting a create that failed twice: %v", v.ID, derr)
+		}
+	}
+	return VM{}, err
 }
 
 // materialize reflink-copies disk, kernel (+ vmstate/mem) from src into the

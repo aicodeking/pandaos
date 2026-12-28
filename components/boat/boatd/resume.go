@@ -192,6 +192,7 @@ func (m *Manager) endTrial(id string, t *trial) {
 type resumeErr struct {
 	intact bool
 	err    error
+	died   bool // its VMM ended on its own
 	diskOK bool // the failed run wrote nothing to the disk, and the host did not go down
 	gone   bool // the memory could be neither set aside nor left there safely
 }
@@ -237,7 +238,7 @@ func (m *Manager) bringUp(ctx context.Context, v VM, env map[string]string, rest
 		died, trace := m.endFailed(v, t)
 		if trace != nil {
 			m.setAside(v.ID) // if it fails, the load mark stays: see putAside
-			return nv, &resumeErr{err: fmt.Errorf("%w (%w)", err, trace), diskOK: !errors.Is(trace, errDiskTouched), gone: m.memoryGone(v.ID)}
+			return nv, &resumeErr{died: died, err: fmt.Errorf("%w (%w)", err, trace), diskOK: !errors.Is(trace, errDiskTouched), gone: m.memoryGone(v.ID)}
 		}
 		var refused *fcRefused
 		isRefused := errors.As(err, &refused)
@@ -245,7 +246,7 @@ func (m *Manager) bringUp(ctx context.Context, v VM, env map[string]string, rest
 			if isRefused && !t.paged {
 				return nv, err // the VMM said no to the file: another try gets the same answer
 			}
-			return nv, &resumeErr{intact: true, err: err}
+			return nv, &resumeErr{intact: true, died: died, err: err}
 		}
 		log.Printf("%s: the VMM failed before its guest answered or did anything (paged: %t), loading once more from the file: %v", v.ID, t.paged, err)
 	}

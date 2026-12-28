@@ -61,6 +61,15 @@ func crashOps() []crashOp {
 			_, err := m.Create(ctx, CreateReq{Team: "t"})
 			return err
 		}},
+		{"create-warm-cold", func(t *testing.T, m *Manager) string {
+			warmed(t, m)
+			noRebuild(m)
+			m.procs.(*fakeHost).nextLoads(dies, dies)
+			return ""
+		}, func(ctx context.Context, m *Manager, _ string) error {
+			_, err := m.Create(ctx, CreateReq{Team: "t"})
+			return err
+		}},
 		{"spare", func(t *testing.T, m *Manager) string {
 			warmed(t, m)
 			return ""

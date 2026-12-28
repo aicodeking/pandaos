@@ -1385,7 +1385,7 @@ func (m *Manager) reconcile() error {
 	}
 	adopted := false // the ruleset has to learn of it
 	for _, v := range vms {
-		if v.PID == 0 {
+		if v.PID == 0 || !m.procs.Alive(v.PID, v.ID) { // a second try (bringUp) leaves the first one's PID until it is recorded
 			if pid := m.launchedPID(v); pid > 0 {
 				log.Printf("%s: killing firecracker pid %d, started but never recorded", v.ID, pid)
 				m.procs.Kill(pid)
