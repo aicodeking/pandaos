@@ -100,7 +100,9 @@ soft() { local name=$1; shift; "$@" || { echo "edge: $name FAILED (continuing, t
 JUMP_STATE=$WORK/run/jump
 PIDS=()
 cleanup() {
+  local rc=$?
   set +e
+  [ "$rc" = 0 ] || sudo python3 "$HERE/boatd/e2e-silent.py" "$STATE" # before anything is killed
   for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
   [ -f "$WORK/caddy.pid" ] && sudo kill "$(cat "$WORK/caddy.pid")" 2>/dev/null
   [ -f "$WORK/sshd/pid" ] && sudo kill "$(cat "$WORK/sshd/pid")" 2>/dev/null
@@ -232,8 +234,21 @@ caddy fmt --overwrite "$WORK/Caddyfile" >/dev/null 2>&1 || true
 caddy validate --config "$WORK/Caddyfile" --adapter caddyfile
 sudo bash -c 'echo $$ >"$1"; exec caddy run --config "$2" --adapter caddyfile >"$3" 2>&1' _ \
   "$WORK/caddy.pid" "$WORK/Caddyfile" "$WORK/caddy.log" &
+caddy_up() { # Caddy makes its CA before it listens, so the CA alone does not tell that it runs
+  sudo kill -0 "$(cat "$WORK/caddy.pid")" 2>/dev/null && return
+  echo "sockets on :443 and their owners:" >&2
+  sudo ss -tanp 'sport = :443' >&2 # -a: also one that does not listen (yet) holds the port
+  sudo ss -uanp 'sport = :443' >&2
+  fail "caddy exited: $(sudo grep -v '"level":"info"' "$WORK/caddy.log" | tail -n 5)"
+}
 CA=$WORK/caddy/pki/authorities/local/root.crt
-for _ in $(seq 100); do sudo test -s "$CA" && break; sleep 0.2; done
+# It serves once its own listener is there; the port may be somebody else's.
+for _ in $(seq 100); do
+  [ ! -s "$WORK/caddy.pid" ] || caddy_up
+  sudo ss -Hltnp 'sport = :443' | grep -q "pid=$(cat "$WORK/caddy.pid" 2>/dev/null || echo none)," && break
+  sleep 0.2
+done
+caddy_up
 sudo test -s "$CA" || fail "caddy made no local CA"
 sudo cp "$CA" "$WORK/ca.pem" && sudo chown "$(id -u)" "$WORK/ca.pem"
 CA=$WORK/ca.pem

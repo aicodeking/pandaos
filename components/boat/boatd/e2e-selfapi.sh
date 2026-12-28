@@ -112,5 +112,6 @@ echo "copied self tokens: fork and saved snapshot rejected; child identities and
 
 curl -fsS -X DELETE "$SA_URL/v1/vms/$sa" -H "Authorization: Bearer $sa_key" >/dev/null || fail "self api: delete"
 kill "$sa_pid" 2>/dev/null || true
+wait "$sa_pid" || true # gone, and tcp/443 with it: e2e-edge.sh needs the port
 sudo sysctl -qw net.ipv4.ip_unprivileged_port_start="$sa_port_start"
 restart_boatd "$WORK/boatd.json"
