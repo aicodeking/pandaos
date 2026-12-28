@@ -61,6 +61,10 @@ All notable changes to PandaOS are documented here. The format follows
   Only a host reboot does. A sync that did not come about is tried again.
 - Boat: memory that ran is never loaded again, also if a full disk keeps boatd from marking it.
 - Boat: if boatd's shutdown is cut short, its VMs still come back with the next start.
+- Boat: a fork, snapshot or stop that failed on a full disk could damage the memory that the VM's next stop saved,
+  if boatd was killed in between. After such a failure the next memory save now writes all of the VM's RAM.
+- Boat: after a host crash, an old "synced" record no longer vouches for memory that a later stop saved while the
+  disk was too full to record it.
 - Boat: memory that a failed start had put in place is no longer deleted after a host reboot, and a
   resize no longer asks to discard memory that was set aside.
 - A resize, fork or snapshot of a VM whose memory was saved but not put in place no longer ignores that

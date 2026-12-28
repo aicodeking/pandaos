@@ -61,7 +61,7 @@ func TestBoatdKilledInAStopThatSavedNothing(t *testing.T) {
 		m, h, v := runningVM(t, nil)
 		killedInStop(t, m, v.ID, at)
 		m2 := nextBoatd(t, m, h)
-		if x, _ := m2.get(v.ID); x.State != Running || x.PID != v.PID || x.DiffOK {
+		if x, _ := m2.get(v.ID); x.State != Running || x.PID != v.PID || x.DiffOK != (at == "dump.guestsync") { // no dump had begun
 			t.Fatalf("%s: %+v", at, x)
 		}
 		eventually(t, "the guest to run", func() bool { return !h.fc(v.PID).isPaused() })
@@ -147,7 +147,7 @@ func TestShutdownCutShortBringsTheVMBack(t *testing.T) {
 func TestGuestThatPowersOffAfterACutShutdownComesBack(t *testing.T) {
 	for _, reason := range []string{shutdownReason, "api"} {
 		m, h, v := runningVM(t, nil)
-		if _, err := m.update(v.ID, "", func(x *VM) { x.State, x.ResumeOnBoot = Stopping, reason == shutdownReason }); err != nil {
+		if _, err := m.update(v.ID, "", func(x *VM) { x.State, x.ShutdownStop = Stopping, reason == shutdownReason }); err != nil {
 			t.Fatal(err)
 		}
 		m.closeWatches()

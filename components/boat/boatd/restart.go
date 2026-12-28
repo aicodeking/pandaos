@@ -59,7 +59,7 @@ func (m *Manager) memoryAfterRestart(v VM, rebooted bool) (VM, error) {
 	}
 	// The load mark of a copy's first start is not synced: after a host crash nothing tells
 	// whether it ran.
-	synced := was.HasSnapshot && was.SnapSynced && !pending && (was.State != Forking || was.PendingCopy)
+	synced := was.HasSnapshot && was.SnapSynced && !pending && (was.State != Forking || was.PendingCopy) && m.namesState(was)
 	switch fateOf(!pending && (unmarked || m.mayHaveRun(v.ID)), synced, rebooted) {
 	case asideMemory:
 		m.setAside(v.ID)
@@ -81,6 +81,17 @@ func (m *Manager) memoryAfterRestart(v VM, rebooted bool) (VM, error) {
 		}
 	}
 	return v, nil
+}
+
+// namesState: the record of v is about the vmstate that is there. A full disk may have kept
+// every record since from being written, also that of a later stop. The mtime alone names it:
+// it survives a restore from a backup, an inode number does not.
+func (m *Manager) namesState(v VM) bool {
+	if v.SyncedState == 0 {
+		return true
+	}
+	st, err := os.Lstat(filepath.Join(m.root(v.ID), vmstate))
+	return err == nil && st.ModTime().UnixNano() == v.SyncedState
 }
 
 // pendingDump: v's record says that a stop saved memory and could not put it in place, and
@@ -112,14 +123,15 @@ func (m *Manager) adopt(v VM, rebooted bool) (VM, error) {
 			log.Printf("%s: drop vmstate: %v (tried again once its guest answers)", v.ID, err)
 		}
 	}
-	shutdown := v.State == Stopping && v.ResumeOnBoot
+	shutdown := v.State == Stopping && v.ShutdownStop
 	if v.State == Stopping {
 		log.Printf("%s: its stop was not finished: the VM runs on", v.ID)
+	}
+	diffOK := v.DiffOK && m.hasBase(v)
+	if v.State == Stopping || v.DiffOK != diffOK {
 		var err error
 		if v, err = m.update(v.ID, "boatd restart", func(x *VM) {
-			// DiffOK: a dump that failed may have cleared Firecracker's dirty bitmap, and a
-			// full disk may have kept that out of the record.
-			x.State, x.SnapPending, x.ResumeOnBoot, x.DiffOK = Running, false, false, false
+			x.State, x.SnapPending, x.ShutdownStop, x.DiffOK = Running, false, false, diffOK
 		}); err != nil {
 			return v, err
 		}

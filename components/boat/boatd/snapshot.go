@@ -62,6 +62,9 @@ func (m *Manager) dumpSnapshot(ctx context.Context, v VM, fsync bool) (bool, uin
 		return false, 0, err
 	}
 	defer releaseDump()
+	if err := m.dropBase(v.ID); err != nil { // nothing is lost yet: the caller lets the guest run on
+		return false, 0, err
+	}
 	fc := newFC(filepath.Join(root, apiSock))
 	if err := fc.pause(ctx); err != nil {
 		return false, 0, err
@@ -110,6 +113,9 @@ func (m *Manager) failSnapshot(v VM) VM {
 		os.Remove(filepath.Join(root, f))
 	}
 	os.Remove(filepath.Join(m.vmDir(v.ID), memStage))
+	if err := m.dropBase(v.ID); err != nil {
+		log.Printf("%s: %v", v.ID, err)
+	}
 	nv, _ := m.update(v.ID, "", func(x *VM) { x.DiffOK = false })
 	return nv
 }
@@ -141,6 +147,9 @@ func (m *Manager) installSnapshot(v VM, diff, diffSynced bool) (VM, error) {
 		return m.failSnapshot(v), err
 	}
 	log.Printf("%s: snapshot install merge=%dms", v.ID, time.Since(t0).Milliseconds())
+	if m.cfg.DiffSnapshots {
+		m.noteBase(v.ID, v.PID)
+	}
 	if v.DiffOK == m.cfg.DiffSnapshots {
 		return v, nil // vm.json's fsync took 4.3 s with the dump in writeback, under the global lock
 	}
@@ -428,7 +437,12 @@ func (m *Manager) runSyncSnapshot(id string, syncFn func(string) (os.FileInfo, e
 			return // replaced or removed while syncing
 		}
 	}
-	m.update(id, "", func(x *VM) { x.SnapSynced, x.SyncFailed = x.HasSnapshot && !failed, x.HasSnapshot && failed })
+	m.update(id, "", func(x *VM) {
+		x.SnapSynced, x.SyncFailed = x.HasSnapshot && !failed, x.HasSnapshot && failed
+		if x.SnapSynced {
+			x.SyncedState = infos[1].ModTime().UnixNano()
+		}
+	})
 }
 
 // settleAfterDump starts the base's writeback now, so that the next merge finds
@@ -448,6 +462,9 @@ func (m *Manager) settleAfterDump(v VM, generation uint64) {
 	defer unlock()
 	if m.dumpGeneration(v.ID) == generation {
 		if failed { // the next dump must not build on it
+			if err := m.dropBase(v.ID); err != nil {
+				log.Printf("%s: %v", v.ID, err)
+			}
 			m.update(v.ID, "", func(x *VM) { x.DiffOK = false })
 		}
 		m.setMemLimits(v)

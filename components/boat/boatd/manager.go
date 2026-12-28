@@ -793,7 +793,7 @@ func (m *Manager) makeVMDir(v VM) error {
 
 func (m *Manager) removeVMDir(id string) error {
 	m.hot.dropVM(id)
-	return m.removeStoreDir(m.vmDir(id))
+	return errors.Join(m.dropBase(id), m.removeStoreDir(m.vmDir(id)))
 }
 
 // ---- btrfsQgroups: one limited subvolume per team ----
@@ -1503,6 +1503,7 @@ func (m *Manager) dropUnfinishedSnapshots() {
 func (m *Manager) deadState(v VM, rebooted bool) (VM, error) {
 	nv, err := m.memoryAfterRestart(v.clone(), rebooted)
 	nv.PID, nv.AgentReady, nv.State = 0, false, Stopped
+	nv.ResumeOnBoot, nv.ShutdownStop = nv.ResumeOnBoot || nv.ShutdownStop && v.State == Stopping, false
 	if v.State == Stopping && !nv.HasSnapshot && !nv.SnapPending && nv.Error == v.Error && nv.Error != errPagerEnded {
 		nv.Error = errStopCut
 	}

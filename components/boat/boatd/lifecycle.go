@@ -401,6 +401,9 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, tr *trial, syncBefore 
 		log.Printf("%s: vCPU threads stay with the VMM thread: %v", v.ID, err)
 	}
 	stage(ctx, "vcpus", t)
+	if m.cfg.DiffSnapshots && !v.SyncFailed {
+		m.noteBase(v.ID, pid)
+	}
 	return m.update(v.ID, "", func(x *VM) {
 		x.HasSnapshot, x.SnapPending, x.Error = false, false, ""
 		x.DiffOK, x.SyncFailed = m.cfg.DiffSnapshots && !x.SyncFailed, false // nothing to build on: see SyncFailed
@@ -496,7 +499,7 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 	}
 	if v, err = m.update(id, reason, func(x *VM) {
 		x.State, x.sshReadyBeforeStop = Stopping, originalSSH.SSHPolicyReady
-		x.ResumeOnBoot = x.ResumeOnBoot || resumeOnBoot // now: this stop may be cut short
+		x.ShutdownStop = resumeOnBoot // now: this stop may be cut short
 	}); err != nil {
 		return v, err
 	}
@@ -604,6 +607,7 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 	delVMNet(m.run, v)
 	v, err = m.update(id, reason, func(x *VM) {
 		x.State, x.PID, x.HasSnapshot, x.SnapSynced, x.SyncFailed, x.AgentReady, x.ExpiresAt = Stopped, 0, snap, false, false, false, nil
+		x.ResumeOnBoot, x.ShutdownStop = x.ResumeOnBoot || resumeOnBoot, false
 		if x.SnapPending = pending != nil; x.SnapPending {
 			x.Error = pending.Error()
 		} else if lost != "" {

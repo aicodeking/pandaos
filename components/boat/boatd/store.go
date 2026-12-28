@@ -64,13 +64,15 @@ type VM struct {
 	PID          int               `json:"pid,omitempty"`
 	HasSnapshot  bool              `json:"has_snapshot"`           // stop snapshot (mem+vmstate) present
 	SnapSynced   bool              `json:"snap_synced,omitempty"`  // stop snapshot fsynced: safe after a host crash
+	SyncedState  int64             `json:"synced_state,omitempty"` // mtime (ns) of the vmstate that SnapSynced is about; 0: a record from before this
 	SyncFailed   bool              `json:"sync_failed,omitempty"`  // an fsync of mem or vmstate failed: a later one that works proves nothing, and no dump may build on it
 	SnapPending  bool              `json:"snap_pending,omitempty"` // a stop saved its memory, but its state is still snapState (pending.go)
 	DiskGrown    bool              `json:"disk_grown,omitempty"`   // tell the guest after its next restore
 	AgentReady   bool              `json:"agent_ready"`
 	NeedIdentity bool              `json:"need_identity,omitempty"`  // a new VM whose guest is still its source: no start may skip set_identity
 	DiffOK       bool              `json:"diff_ok,omitempty"`        // root/mem (or zeros) is a valid base for a diff snapshot
-	ResumeOnBoot bool              `json:"resume_on_boot,omitempty"` // stopped by a boatd shutdown
+	ResumeOnBoot bool              `json:"resume_on_boot,omitempty"` // stopped by a boatd shutdown, or set by PATCH
+	ShutdownStop bool              `json:"shutdown_stop,omitempty"`  // stopping, for a boatd shutdown: ResumeOnBoot once it is done
 	Ports        []Port            `json:"ports"`
 	TTLS         int               `json:"ttl_s,omitempty"`
 	IdleStopS    int               `json:"idle_stop_s,omitempty"`
