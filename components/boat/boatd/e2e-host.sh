@@ -40,6 +40,8 @@ trap 'e2e_error "$?" "${BASH_SOURCE[0]}" "$LINENO" "$BASH_COMMAND"' ERR
 #   the worst seen plus about a third. stop_cli's 6.96 s (41652556991) and 5.87 s
 #   (41669516359) came seconds after boatd's NOCOW image copies, 8.5 GiB left to
 #   writeback: boatd now flushes them before the first create.
+# The CPU and kernel decide how nested KVM behaves: KVM_EXIT_FAIL_ENTRY 7 was seen on Intel only.
+echo "e2e host: $(lscpu | sed -nE 's/^ *(Vendor ID|Model name|Hypervisor vendor): */\1 /p' | paste -sd, -), kernel $(uname -r), $(nproc) CPUs"
 FORK_MAX=${E2E_FORK_MAX:-4}
 STOP_MAX=${E2E_STOP_MAX:-6}
 STOP_CLI_MAX=${E2E_STOP_CLI_MAX:-10}
