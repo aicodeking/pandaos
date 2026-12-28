@@ -253,32 +253,38 @@ func TestFailedSyncs(t *testing.T) {
 		m.closeWatches()
 		m2 := nextBoatd(t, m, h)
 		check(m2)
-		if !kernel {
-			continue
+		if kernel {
+			failedSyncSpreads(t, m2, p.ID)
 		}
-		// What is made of that memory is no better, until a full dump replaces it.
-		c, err := m2.fork(ctx, p.ID, "", "", nil, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s2, err := m2.CreateSnapshot(ctx, p.ID, "s2")
-		if err != nil {
-			t.Fatal(err)
-		}
-		m2.waitSnapSyncs(ctx)
-		if x := onDisk(t, m2, c.ID); x.SnapSynced || !snapOf(m2, s2.ID).Unsynced {
-			t.Fatalf("%+v %+v", x, snapOf(m2, s2.ID))
-		}
-		if v, err := m2.Start(ctx, p.ID, nil); err != nil || v.DiffOK {
-			t.Fatalf("the next dump would build on it: %+v %v", v, err)
-		}
-		if _, err := m2.Stop(ctx, p.ID, ""); err != nil {
-			t.Fatal(err)
-		}
-		m2.waitSnapSyncs(ctx)
-		if v := onDisk(t, m2, p.ID); !v.SnapSynced || v.SyncFailed {
-			t.Fatalf("%+v", v)
-		}
+	}
+}
+
+// failedSyncSpreads: what is made of memory whose fsync failed is no better, until a full dump
+// replaces it.
+func failedSyncSpreads(t *testing.T, m *Manager, id string) {
+	t.Helper()
+	ctx := context.Background()
+	c, err := m.fork(ctx, id, "", "", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := m.CreateSnapshot(ctx, id, "s2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.waitSnapSyncs(ctx)
+	if x := onDisk(t, m, c.ID); x.SnapSynced || !snapOf(m, s2.ID).Unsynced {
+		t.Fatalf("%+v %+v", x, snapOf(m, s2.ID))
+	}
+	if v, err := m.Start(ctx, id, nil); err != nil || v.DiffOK {
+		t.Fatalf("the next dump would build on it: %+v %v", v, err)
+	}
+	if _, err := m.Stop(ctx, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	m.waitSnapSyncs(ctx)
+	if v := onDisk(t, m, id); !v.SnapSynced || v.SyncFailed {
+		t.Fatalf("%+v", v)
 	}
 }
 
