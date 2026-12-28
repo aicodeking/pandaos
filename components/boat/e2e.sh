@@ -58,11 +58,13 @@ pilot_cleanup_owned() { # Refuse broad legacy cleanup if a process cannot be tie
   done
 }
 cleanup() {
+  local rc=$?
   set +e
   if [ "${E2E_PILOT:-0}" = 1 ] && ! pilot_cleanup_owned; then
     echo 'pilot cleanup: unknown process ownership; stopped inconclusive without cleanup' >&2
     exit 1
   fi
+  [ "$rc" = 0 ] || sudo python3 "$HERE/boatd/e2e-silent.py" "$STATE" # before anything is killed
   for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
   sudo pkill -9 -x firecracker # first: else boatd's SIGTERM handler snapshots every VM
   if [ -f "$WORK/boatd.pid" ]; then
