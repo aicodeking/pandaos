@@ -194,11 +194,16 @@ for v in slim full; do
 done
 
 log "caddy (tls internal) on :443"
+# Only on the addresses that this test uses: some GitHub runners have a process of their own
+# (outbound-proxy) on 127.0.0.2:443, and a wildcard listener cannot share the port with it.
+# boatd makes the bridge with 10.200.0.1 later.
+sudo sysctl -qw net.ipv4.ip_nonlocal_bind=1
 cat >"$WORK/Caddyfile" <<EOF
 {
 	admin off
 	skip_install_trust
 	auto_https disable_redirects
+	default_bind 127.0.0.1 10.200.0.1
 	storage file_system $WORK/caddy
 }
 api.$D {
