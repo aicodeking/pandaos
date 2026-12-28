@@ -158,6 +158,15 @@ a dead disk every entry fails, so the box reboots in a loop, showing the error f
 This needs a UEFI firmware that lets the OS set EFI variables. It is skipped in VM tests that boot the
 kernel directly.
 
+**Boat VMs and an older boatd.** VM state is not part of a generation. If the known-good generation has a
+boatd from before `uffdRestore`, it finds the VMs as the newer one left them. Before a rollback by hand, do the check in
+[Before you go back to an older boatd](boat.md#before-you-go-back-to-an-older-boatd). An automatic
+fallback leaves no time for it: the box reboots by itself, and the older boatd starts at once. The
+rollback after a failed update does not restart boatd, so there the check is still possible until the
+next reboot or restart of boatd. Without the check, a VM can lose its saved memory without an error, a copy can run
+with the SSH host keys and machine-id of its source, and memory that has already run can be loaded a second time,
+which can damage that VM's file system. That section says which VMs are at risk.
+
 You can run the same check yourself: `panda-health` (add `--route` to also require a default route).
 
 ## panda-update
@@ -177,6 +186,8 @@ immediately reinstall the generation you just rolled back from. Run `sudo panda-
 fixed release is out.
 
 ## Rolling back by hand
+
+If the box runs Boat VMs, first [check them](boat.md#before-you-go-back-to-an-older-boatd).
 
 From a running system:
 

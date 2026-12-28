@@ -24,9 +24,10 @@ import (
 //
 // The guest cannot run without its pager, so the two live and die together. The pager
 // runs in the VM's cgroup (its memory counts there, and it outlives boatd as the VMM
-// does), as the VM's uid, with nothing but the VM's own memory file, and is locked up like
-// the VMM (lockUp): a guest that took over its VMM can hang or kill its pager, and so
-// itself, and gains nothing from it. It exits with the VMM. If it dies first, boatd kills the VMM: the VM is then stopped, as after a VMM
+// does), as the VM's uid, with nothing but the VM's own memory file, in an empty root and
+// without capabilities (lockUp). Unlike the VMM it has no seccomp filter. A guest that took
+// over its VMM can hang or kill its pager, and so itself, and gains nothing from it. The pager
+// exits with the VMM. If it dies first, boatd kills the VMM: the VM is then stopped, as after a VMM
 // crash, not hung. A restore whose pager does not start maps the file as before.
 
 const (
