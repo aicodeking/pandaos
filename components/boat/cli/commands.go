@@ -439,6 +439,10 @@ func cmdStop(a *app, args []string) error {
 	}
 	var out obj
 	if err := a.c.call("POST", vmPath(s(vm, "id"), "stop"), body, &out); err != nil {
+		var ae *apiError
+		if errors.As(err, &ae) && ae.Code == "memory_not_saved" {
+			return fmt.Errorf("%w\nTo stop it without its memory: boat stop %s --force", err, pos[0])
+		}
 		return err
 	}
 	return a.emitVM(out)

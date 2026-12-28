@@ -2076,7 +2076,12 @@ func (s *server) stopVM(w http.ResponseWriter, r *http.Request, p *principal) {
 			op := s.stops.begin(p.Team.ID, id)
 			var vm VM
 			if err := s.boatd.call(r.Context(), "POST", vmPath(id, "stop"), in, &vm); err != nil {
-				s.stops.failAsync(id, op, err.Error())
+				why := err.Error()
+				var be *boatdError
+				if errors.As(err, &be) && be.notStopped() != "" {
+					why = be.notStopped()
+				}
+				s.stops.failAsync(id, op, why)
 				writeUpstream(w, r, err)
 				return
 			}

@@ -101,6 +101,20 @@ func (e *boatdError) code() string {
 	return v.Code
 }
 
+// notStopped is what to tell the user about a stop that boatd refused because it could not
+// save the VM's memory; "": e is something else.
+func (e *boatdError) notStopped() string {
+	switch {
+	case e.Status != http.StatusInsufficientStorage:
+		return ""
+	case e.code() == "memory_not_saved":
+		return "The VM was not stopped because its memory could not be saved. If the disk is full, free space, then stop it again. To end it without its memory, stop it with force; running programs and unsaved writes are lost."
+	case e.code() == "memory_not_saved_paused":
+		return "The VM could not be stopped and is paused. Stop it again, or stop it with force to end it without its memory."
+	}
+	return ""
+}
+
 // message extracts boatd's {"error": "..."} or {"error":{"message": "..."}}.
 func (e *boatdError) message() string {
 	var v struct {

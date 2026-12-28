@@ -94,6 +94,24 @@ suite("base API only: newer endpoints are absent", false, (env) => {
     await page.waitFor(`document.querySelector('button[aria-label^="Stop <img"]') && !document.querySelector('button[aria-label^="Stop <img"]').disabled`);
   });
 
+  test("a refused stop says why and shows the state the VM is in", async () => {
+    const { page } = env;
+    const vms = env.api.db.vms;
+    env.api.db.refuseStop = "The VM could not be stopped and is paused.";
+    // A fresh page polls in 10 s at the earliest, so what changes before that is the refresh.
+    await page.evaluate("location.reload()");
+    await page.waitFor(`document.querySelector('button[aria-label^="Stop <img"]')`);
+    await page.evaluate(`document.querySelector('button[aria-label^="Stop <img"]').click()`);
+    await page.waitFor(openDialog);
+    await page.click("Stop VM", "dialog[open]");
+    await page.waitFor(has("The VM could not be stopped and is paused."));
+    await page.waitFor(`document.querySelector('button[aria-label^="Stop <img"]')?.closest("tr").innerText.includes("stopping")`, 5000);
+    env.api.db.refuseStop = "";
+    env.api.db.vms = vms;
+    await page.evaluate("location.reload()");
+    await page.waitFor(`document.querySelector('button[aria-label^="Stop <img"]')?.closest("tr").innerText.includes("running")`);
+  });
+
   test("create VM reaches the detail page and omits secrets when the picker is unchanged", async () => {
     const { page } = env;
     await page.click("Create VM");

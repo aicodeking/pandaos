@@ -55,6 +55,10 @@ export function startFakeApi({ features = false } = {}) {
       return { ok: true };
     }],
     ["POST", /^\/v1\/vms\/([^/]+)\/(start|stop)$/, ([, id, action]) => {
+      if (action === "stop" && db.refuseStop) {
+        db.vms = db.vms.map((v) => (v.id === id ? { ...v, state: "stopping" } : v));
+        return [507, { error: { code: "memory_not_saved", message: db.refuseStop } }];
+      }
       db.vms = db.vms.map((v) => (v.id === id ? { ...v, state: action === "stop" ? "stopped" : "running" } : v));
       return db.vms.find((v) => v.id === id);
     }],

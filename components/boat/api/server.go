@@ -795,6 +795,9 @@ func writeUpstream(w http.ResponseWriter, r *http.Request, err error) {
 			// The disk is grown on the host, the guest's resize2fs did not finish: the
 			// same disk_gib again retries it (PROTOCOL.md resize).
 			writeErr(w, r, 504, "resize_timeout", msg)
+		case be.notStopped() != "":
+			log.Printf("%s: %v", info(r).id, err) // the reason names host paths
+			writeErr(w, r, http.StatusInsufficientStorage, "memory_not_saved", be.notStopped())
 		case be.Status/100 == 4:
 			writeErr(w, r, be.Status, "bad_request", msg)
 		default:

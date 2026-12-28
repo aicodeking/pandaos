@@ -88,6 +88,8 @@ type fakeBoatd struct {
 	failStartsAfterBoot int
 	// failStop: stops answer 500 and leave the VM as it is.
 	failStop bool
+	// refuseStop: stops that are not forced answer 507 with this code, as on a full disk.
+	refuseStop string
 	// freshBoots: the VMs a start asked to cold-boot with "fresh_boot": true; like
 	// boatd, such a start ignores and discards the stopped VM's memory snapshot.
 	freshBoots []string
@@ -412,6 +414,10 @@ func newFakeBoatd(t *testing.T) (*fakeBoatd, *httptest.Server) {
 		case "stop":
 			if f.failStop {
 				writeJSON(w, 500, map[string]string{"error": "stop failed"})
+				return
+			}
+			if f.refuseStop != "" && in["force"] != true {
+				writeJSON(w, 507, map[string]string{"error": "stop: memory not saved: rename /var/lib/boat/vms/x/root/snap.vmstate: no space left on device", "code": f.refuseStop})
 				return
 			}
 			f.stops = append(f.stops, in)

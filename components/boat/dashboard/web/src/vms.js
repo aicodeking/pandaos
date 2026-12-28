@@ -27,9 +27,13 @@ export function vmButtons(ctx, vm, refresh) {
   const stop = async () => {
     const ok = await askDialog({ title: `Stop ${label}?`, message: "Running processes pause and any open connections drop. The disk is kept.", confirm: "Stop VM", danger: true });
     if (!ok) return;
-    await ctx.api.stopVM(vm.id);
-    toast(`Stopping ${label}`);
-    await refresh();
+    // Refresh after a refused stop, too: the VM may be left paused.
+    try {
+      await ctx.api.stopVM(vm.id);
+      toast(`Stopping ${label}`);
+    } finally {
+      await refresh().catch(() => {});
+    }
   };
   const fork = async () => {
     const answer = await askDialog({
