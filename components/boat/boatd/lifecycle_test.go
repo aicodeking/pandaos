@@ -684,6 +684,7 @@ func TestSnapshotDurability(t *testing.T) {
 	// As if the host died before b's fsync finished.
 	m.update(b.ID, "", func(x *VM) { x.SnapSynced = false })
 	m.closeWatches()
+	anotherBoot(t, m)
 	m2, err := newManager(m.cfg, h.run, h)
 	if err != nil {
 		t.Fatal(err)

@@ -219,7 +219,7 @@ func notInstalled(t *testing.T) (*Manager, *fakeHost, string, *bool) {
 	m, h, v := runningVM(t, nil)
 	on := true
 	failInstall(m, &on)
-	x, err := m.Stop(context.Background(), v.ID, "")
+	x, err := m.Stop(context.Background(), v.ID, "ttl") // one that ends the VM whatever happens
 	if err == nil || !strings.Contains(err.Error(), "not put in place") {
 		t.Fatalf("a stop that lost its memory reported %+v %v", x, err)
 	}

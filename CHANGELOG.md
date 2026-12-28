@@ -51,6 +51,11 @@ All notable changes to PandaOS are documented here. The format follows
   programs are lost.
 - A host that is out of memory for a moment (up to 2 s) no longer ends a VM that was started from memory.
 - A VM whose stop failed twice, and which then runs on, gets its network and SSH access back.
+- Boat: a stop that says the memory was saved keeps it through a boatd restart at any later moment, also
+  if the disk was too full to record the stop. If the memory cannot be put in place, the stop fails with
+  507 and the VM runs on.
+- Boat: memory that a failed start had put in place is no longer deleted after a host reboot, and a
+  resize no longer asks to discard memory that was set aside.
 - A resize, fork or snapshot of a VM whose memory was saved but not put in place no longer ignores that
   memory.
 - Deleting a VM on a full disk gives the space of its memory file back at once.

@@ -133,7 +133,7 @@ func (m *Manager) writeLoadMark(id string, durable bool) error {
 func (m *Manager) mayHaveRun(id string) bool {
 	b, err := os.ReadFile(filepath.Join(m.vmDir(id), loadMark))
 	if err != nil {
-		return false
+		return !os.IsNotExist(err) // there is a mark, but what it names is unknown
 	}
 	key, err := m.stateKey(id)
 	return err == nil && (string(b) == key || !bytes.HasSuffix(b, []byte("\n"))) // torn: assume so
@@ -150,6 +150,13 @@ func (m *Manager) load(ctx context.Context, v VM, t *trial, fc *fcClient, paged 
 		// A full disk must not keep a VM from starting. Without the mark a killed boatd
 		// could not tell that this memory has run, so it goes now.
 		log.Printf("%s: load mark: %v (vmstate is not kept)", v.ID, merr)
+		rm := m.removeFile
+		if rm == nil {
+			rm = os.Remove
+		}
+		if err := rm(filepath.Join(m.root(v.ID), vmstate)); err != nil {
+			return fmt.Errorf("its state can neither be marked as loaded nor removed: %w", err)
+		}
 		m.endTrial(v.ID, t)
 	}
 	return err

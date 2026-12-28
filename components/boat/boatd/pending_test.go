@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -107,5 +108,73 @@ func TestForkAndSnapshotTakePendingMemory(t *testing.T) {
 			keepsData(t, m, id)
 			noLeaks(t, m, h)
 		})
+	}
+}
+
+func anotherBoot(t *testing.T, m *Manager) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(m.cfg.StateDir, hostBoot), []byte("another boot"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// diesUnanswered ends a VMM before it said that it had loaded the memory (dies: a moment
+// later, and its answer may get out).
+func diesUnanswered(f *fakeFC) {
+	dies(f)
+	panic(http.ErrAbortHandler)
+}
+
+// Once a start has put it in place it is memory like any other, also if that start fails.
+func TestFailedStartOfPendingMemoryLeavesItSaved(t *testing.T) {
+	m, h, id, on := notInstalled(t)
+	ctx := context.Background()
+	*on = false
+	h.nextLoads(diesUnanswered, diesUnanswered)
+	if _, err := m.Start(ctx, id, nil); err == nil || !strings.Contains(err.Error(), "saved memory is intact") {
+		t.Fatalf("start: %v", err)
+	}
+	if v, _ := m.get(id); v.SnapPending || !v.HasSnapshot || !hasMemory(m, id) {
+		t.Fatalf("%+v", v)
+	}
+	eventually(t, "the memory to be durable", func() bool { return onDisk(t, m, id).SnapSynced })
+	m.closeWatches()
+	anotherBoot(t, m)
+	m2 := nextBoatd(t, m, h)
+	if v, _ := m2.get(id); !v.HasSnapshot || !hasMemory(m2, id) {
+		t.Fatalf("a host reboot cost the synced memory: %+v", v)
+	}
+	keepsData(t, m2, id)
+	if loads, boots := h.loads(id); loads != 3 || boots != 1 {
+		t.Fatalf("%d loads, %d boots", loads, boots)
+	}
+	noLeaks(t, m2, h)
+}
+
+// Memory that was put aside is no memory of the VM: nothing to discard.
+func TestResizeAfterPendingMemoryWasPutAside(t *testing.T) {
+	m, h, id, on := notInstalled(t)
+	ctx := context.Background()
+	*on = false
+	h.nextLoads(func(f *fakeFC) { // it wrote to its disk before it died
+		os.WriteFile(filepath.Join(m.root(id), diskFile), []byte(`{}`), 0o600)
+		diesUnanswered(f)
+	})
+	if _, err := m.Start(ctx, id, nil); err == nil || !isKept(m, id) {
+		t.Fatalf("start: %v, kept %t", err, isKept(m, id))
+	}
+	if v, err := m.Resize(ctx, id, ResizeReq{Size: "large"}); err != nil || v.MemMiB != 1024 || v.SnapPending || v.HasSnapshot {
+		t.Fatalf("%+v %v", v, err)
+	}
+}
+
+func TestDroppedPendingMemoryLeavesAConsistentRecord(t *testing.T) {
+	m, _, id, _ := notInstalled(t)
+	v, err := m.update(id, "", func(x *VM) { x.HasSnapshot, x.SnapSynced = true, true }) // of an older boatd
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err = m.dropPending(v); err != nil || v.SnapPending || v.HasSnapshot || v.SnapSynced || v.Error == "" {
+		t.Fatalf("%+v %v", v, err)
 	}
 }

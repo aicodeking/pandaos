@@ -499,6 +499,7 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 	}
 	root := m.root(id)
 	t0 := time.Now()
+	var pending error                             // the memory is saved, but not in place
 	snap, gone := false, !force && m.vmmEnded(id) // gone: its VMM ended by itself
 	if !force && !gone {
 		err = m.checkFloor(uint64(v.MemMiB) << 20) // a diff is usually far smaller; plan for a full one
@@ -506,12 +507,23 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 			err = errHugePages // a memory file it could not restore: shut down instead
 		}
 		dumped := false // tried and failed, as opposed to refused by the floor (which stops cold)
+		ends := false   // the VM ends in any case: nobody is there to retry
 		if err == nil {
 			v, err = m.takeSnapshot(ctx, v, false) // syncSnapshot flushes mem and vmstate behind the call
-			dumped, gone = true, err != nil && m.vmmEnded(id)
+			dumped = true
+			ends = reason == shutdownReason || reason == "ttl" && ctx.Err() == nil
+			if err == nil {
+				t := time.Now()
+				if pending, err = m.placeSaved(id, ends); err != nil {
+					m.setMemLimits(v)
+					v = m.failSnapshot(v) // before the guest runs on: that state is stale then
+				}
+				stage(ctx, "stop.save", t)
+			}
+			gone = err != nil && m.vmmEnded(id)
 		}
 		snap = err == nil
-		if !snap && !gone && dumped && reason != shutdownReason && (reason != "ttl" || ctx.Err() != nil) {
+		if !snap && !gone && dumped && !ends {
 			// Someone can retry (the caller, or the next idle tick): keep the guest and
 			// its memory rather than lose them to a full disk or team quota (EDQUOT).
 			// dumpSnapshot left it paused and its files dropped; failSnapshot makes the
@@ -570,11 +582,7 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 	}
 	m.dumpDone(id) // its cgroup is gone with the VMM; no setMemLimits follows a stop
 	t2 := stage(ctx, "stop.kill", t1)
-	var pending error
-	if snap {
-		pending = m.installState(id)
-		snap = pending == nil
-	}
+	snap = snap && pending == nil
 	if snap {
 		if err := m.dropKept(id); err != nil {
 			log.Printf("%s: %v", id, err)
@@ -707,8 +715,8 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 			return m.fail(id, derr)
 		}
 	}
-	if v.SnapPending && !freshBoot {
-		if err := m.installState(id); err != nil { // a cold boot would delete the memory
+	if !freshBoot {
+		if v, err = m.placePending(v); err != nil { // a cold boot would delete the memory
 			_, ferr := m.fail(id, err)
 			_, uerr := m.update(id, "", func(x *VM) { x.State = Stopped })
 			return VM{}, errors.Join(ferr, uerr)
