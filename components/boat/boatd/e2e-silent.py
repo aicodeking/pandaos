@@ -41,16 +41,22 @@ def processes(vm):
     return found
 
 
-def answers(sock):
-    """Whether the guest accepts a connection to its agent (Firecracker's vsock handshake)."""
-    try:
-        with socket.socket(socket.AF_UNIX) as s:
-            s.settimeout(3)
-            s.connect(sock)
-            s.sendall(b"CONNECT %d\n" % AGENT_PORT)
-            return s.recv(64).startswith(b"OK ")
-    except OSError:
-        return False
+def answers(sock, patience=5):
+    """Whether the guest accepts a connection to its agent (Firecracker's vsock handshake).
+    A guest that still boots refuses at first, so it gets some seconds."""
+    end = time.monotonic() + patience
+    while time.monotonic() < end:
+        try:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.settimeout(3)
+                s.connect(sock)
+                s.sendall(b"CONNECT %d\n" % AGENT_PORT)
+                if s.recv(64).startswith(b"OK "):
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.2)
+    return False
 
 
 def cpu_ticks(stat):
