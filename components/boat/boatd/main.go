@@ -145,6 +145,7 @@ func serve(cfgPath string) error {
 				return
 			case <-t.C:
 				m.reap(ctx)
+				m.tidy()
 			}
 		}
 	}()

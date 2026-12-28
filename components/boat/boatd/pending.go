@@ -22,10 +22,7 @@ import (
 // placeSaved puts a stop's complete dump in place. ends: the stop ends the VM in any case, so
 // a rename that fails is not an error but pending, which the stop reports once it is done.
 func (m *Manager) placeSaved(id string, ends bool) (pending, err error) {
-	if err = m.dropLoaded(id); err == nil {
-		err = m.installState(id)
-	}
-	if err == nil || !ends {
+	if err = m.installState(id); err == nil || !ends {
 		return nil, err
 	}
 	pending = tryAgain(err)
@@ -73,6 +70,9 @@ func (m *Manager) installState(id string) error {
 	if !exists(from) {
 		return nil
 	}
+	if err := m.dropLoaded(id); err != nil {
+		return err
+	}
 	rename := m.rename
 	if rename == nil {
 		rename = os.Rename
@@ -108,14 +108,4 @@ func (m *Manager) settlePending(v VM) (VM, error) {
 		m.startSyncSnapshot(v.ID)
 	}
 	return nv, err
-}
-
-// dropPending gives up such memory after the host went down: nobody had synced it.
-func (m *Manager) dropPending(v VM) (VM, error) {
-	const why = "the host went down before the vm's saved memory was on disk: it is not used, and the next start boots from the disk"
-	log.Printf("%s: %s", v.ID, why)
-	if err := m.removeMemory(m.root(v.ID)); err != nil {
-		return v, err
-	}
-	return m.update(v.ID, "", func(x *VM) { x.HasSnapshot, x.SnapSynced, x.SnapPending, x.Error = false, false, false, why })
 }

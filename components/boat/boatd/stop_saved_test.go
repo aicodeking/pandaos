@@ -226,22 +226,39 @@ func TestDeadStateIsNotSynced(t *testing.T) {
 	m, _, id := stoppedVM(t, nil)
 	v, _ := m.get(id)
 	v.State, v.SnapSynced, v.SnapPending = Stopping, true, true
-	if nv := m.deadState(v); !nv.HasSnapshot || nv.SnapSynced || nv.SnapPending {
-		t.Fatalf("%+v", nv)
+	v.HasSnapshot = false // since the start
+	if nv, err := m.deadState(v, false); err != nil || !nv.HasSnapshot || nv.SnapSynced || nv.SnapPending {
+		t.Fatalf("%+v %v", nv, err)
 	}
 }
 
-// A guest may only run on from a state file that is marked as loaded, or gone: reconcile
-// takes any other for one that a stop put there.
-func TestLoadThatCanNeitherMarkNorDropItsStateFails(t *testing.T) {
-	m, h, id := stoppedVM(t, nil)
+// noMark: the load mark cannot be written, and there is none.
+func noMark(t *testing.T, m *Manager, id string) (restore func()) {
+	t.Helper()
 	mark := filepath.Join(m.vmDir(id), loadMark)
-	if err := os.Symlink(filepath.Join(t.TempDir(), "no", "dir"), mark); err != nil { // no mark, and none can be written
+	os.Remove(mark)
+	if err := os.Symlink(filepath.Join(t.TempDir(), "no", "dir"), mark); err != nil {
 		t.Fatal(err)
 	}
-	m.removeFile = func(path string) error { return errors.New("unlink: io") }
-	if v, err := m.Start(context.Background(), id, nil); err == nil || !strings.Contains(err.Error(), "unlink: io") {
+	return func() { os.Remove(mark) }
+}
+
+// A VMM is only told to load a state that is marked, or that no later start can find.
+func TestStateThatCanBeNeitherMarkedNorMovedIsNotLoaded(t *testing.T) {
+	m, h, id := stoppedVM(t, nil)
+	restore := noMark(t, m, id)
+	m.rename = func(from, to string) error { return syscall.ENOSPC }
+	if v, err := m.Start(context.Background(), id, nil); err == nil || !strings.Contains(err.Error(), "neither marked as loaded nor moved") || !strings.Contains(err.Error(), "memory is intact") {
 		t.Fatalf("%+v %v", v, err)
+	}
+	if loads, boots := h.loads(id); loads != 0 || boots != 1 {
+		t.Fatalf("%d loads, %d boots", loads, boots)
+	}
+	restore()
+	m.rename = nil
+	keepsData(t, m, id)
+	if loads, boots := h.loads(id); loads != 1 || boots != 1 {
+		t.Fatalf("%d loads, %d boots", loads, boots)
 	}
 	noLeaks(t, m, h)
 }

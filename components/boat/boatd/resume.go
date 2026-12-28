@@ -37,14 +37,17 @@ import (
 //
 // loadMark is written before each load and names the vmstate it is about, so a boatd that
 // is killed in between knows that this memory may have run. It cannot know what the guest
-// did meanwhile, so it never loads it again either.
+// did meanwhile, so it never loads it again either. If the mark cannot be written (a full
+// disk), vmstate is renamed to stateLoading and loaded from there, which takes no space. If
+// that fails too, nothing is loaded. So a vmstate without a mark has never run.
 
 const (
-	loadMark  = "loaded"    // in the VM's dir: the vmstate that a VMM was told to load
-	keptDir   = "kept"      // in the VM's dir: memory that must not run again
-	hostBoot  = "host-boot" // in stateDir: the host's boot id when boatd last started
-	dieWait   = time.Second // for the VMM of a failed restore to exit on its own
-	loadTries = 2
+	stateLoading = "vmstate.loading" // in the VM's root: a vmstate that could not be marked, and was told to a VMM
+	loadMark     = "loaded"          // in the VM's dir: the vmstate that a VMM was told to load
+	keptDir      = "kept"            // in the VM's dir: memory that must not run again
+	hostBoot     = "host-boot"       // in stateDir: the host's boot id when boatd last started
+	dieWait      = time.Second       // for the VMM of a failed restore to exit on its own
+	loadTries    = 2
 )
 
 // untouched is the mtime of the disk of a VM being restored.
@@ -53,6 +56,7 @@ var untouched = syscall.NsecToTimeval(time.Unix(1, 0).UnixNano())
 // trial is one restore whose guest has not answered yet.
 type trial struct {
 	heard atomic.Bool     // somebody completed a connection to the guest agent
+	moved bool            // vmstate is stateLoading: it could not be marked
 	sent  bool            // the VMM was told to load
 	file  bool            // load from the memory file, without a pager
 	paged bool            // the load went through a pager
@@ -81,8 +85,11 @@ func (m *Manager) newTrial(v VM) *trial {
 	trials.Store(m.agentSock(v.ID), t)
 	// A stopped VM's record names a synced snapshot, which a host crash could bring back
 	// together with that record: only a durable mark tells that it has run since.
-	durable := !v.NeedIdentity
-	go func() { t.mark <- m.writeLoadMark(v.ID, durable) }()
+	durable := !v.NeedIdentity || v.State == Starting
+	go func() {
+		t.mark <- m.writeLoadMark(v.ID, durable)
+		close(t.mark)
+	}()
 	return t
 }
 
@@ -136,7 +143,10 @@ func (m *Manager) mayHaveRun(id string) bool {
 		return !os.IsNotExist(err) // there is a mark, but what it names is unknown
 	}
 	key, err := m.stateKey(id)
-	return err == nil && (string(b) == key || !bytes.HasSuffix(b, []byte("\n"))) // torn: assume so
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	return string(b) == key || !bytes.HasSuffix(b, []byte("\n")) // torn: assume so
 }
 
 // load has the VMM load v's memory and resume it.
@@ -144,22 +154,25 @@ func (m *Manager) load(ctx context.Context, v VM, t *trial, fc *fcClient, paged 
 	t0 := time.Now()
 	merr := <-t.mark
 	stage(ctx, "mark", t0)
-	t.sent = true
-	err := fc.restore(ctx, m.cfg.DiffSnapshots, paged)
-	if err == nil && merr != nil {
-		// A full disk must not keep a VM from starting. Without the mark a killed boatd
-		// could not tell that this memory has run, so it goes now.
-		log.Printf("%s: load mark: %v (vmstate is not kept)", v.ID, merr)
-		rm := m.removeFile
-		if rm == nil {
-			rm = os.Remove
+	state := vmstate
+	if merr != nil { // a full disk must not keep a VM from starting
+		log.Printf("%s: load mark: %v (loading from %s)", v.ID, merr, stateLoading)
+		if err := m.moveState(v.ID, vmstate, stateLoading); err != nil {
+			return fmt.Errorf("its state can be neither marked as loaded nor moved: %w", errors.Join(merr, err))
 		}
-		if err := rm(filepath.Join(m.root(v.ID), vmstate)); err != nil {
-			return fmt.Errorf("its state can neither be marked as loaded nor removed: %w", err)
-		}
-		m.endTrial(v.ID, t)
+		state, t.moved = stateLoading, true
+		stage(ctx, "unmarked", t0)
 	}
-	return err
+	t.sent = true
+	return fc.restore(ctx, state, m.cfg.DiffSnapshots, paged)
+}
+
+func (m *Manager) moveState(id, from, to string) error {
+	rename := m.rename
+	if rename == nil {
+		rename = os.Rename
+	}
+	return rename(filepath.Join(m.root(id), from), filepath.Join(m.root(id), to))
 }
 
 // endTrial drops vmstate: the guest runs on from it. mem stays: it backs the guest
@@ -167,8 +180,10 @@ func (m *Manager) load(ctx context.Context, v VM, t *trial, fc *fcClient, paged 
 func (m *Manager) endTrial(id string, t *trial) {
 	t.over = true
 	trials.Delete(m.agentSock(id))
-	if err := os.Remove(filepath.Join(m.root(id), vmstate)); err != nil && !os.IsNotExist(err) {
-		log.Printf("%s: drop vmstate: %v", id, err) // still marked as loaded
+	for _, f := range []string{vmstate, stateLoading} {
+		if err := os.Remove(filepath.Join(m.root(id), f)); err != nil && !os.IsNotExist(err) {
+			log.Printf("%s: drop %s: %v", id, f, err) // still marked as loaded, or never loaded by that name
+		}
 	}
 }
 
@@ -178,6 +193,7 @@ type resumeErr struct {
 	intact bool
 	err    error
 	diskOK bool // the failed run wrote nothing to the disk, and the host did not go down
+	gone   bool // the memory could be neither set aside nor left there safely
 }
 
 func (e *resumeErr) Error() string {
@@ -185,8 +201,9 @@ func (e *resumeErr) Error() string {
 		return fmt.Sprintf("resume failed before the guest answered; its saved memory is intact, start the VM again to retry: %v", e.err)
 	}
 	return fmt.Sprintf("resume failed before the guest agent answered, and its saved memory may already have run, so it is not loaded again. "+
-		"%sThe memory is kept on the host until the VM's next memory save, fresh boot or deletion; the next start boots from the disk: %v",
-		map[bool]string{true: "Programs that were running are lost; files on the disk are intact. ", false: "Programs that were running are lost. "}[e.diskOK], e.err)
+		"%s%s; the next start boots from the disk: %v",
+		map[bool]string{true: "Programs that were running are lost; files on the disk are intact. ", false: "Programs that were running are lost. "}[e.diskOK],
+		map[bool]string{true: "The memory could not be kept and was removed", false: "The memory is kept on the host until the VM's next memory save, fresh boot or deletion"}[e.gone], e.err)
 }
 
 func (e *resumeErr) Unwrap() error { return e.err }
@@ -220,7 +237,7 @@ func (m *Manager) bringUp(ctx context.Context, v VM, env map[string]string, rest
 		died, trace := m.endFailed(v, t)
 		if trace != nil {
 			m.setAside(v.ID) // if it fails, the load mark stays: see putAside
-			return nv, &resumeErr{err: fmt.Errorf("%w (%w)", err, trace), diskOK: !errors.Is(trace, errDiskTouched)}
+			return nv, &resumeErr{err: fmt.Errorf("%w (%w)", err, trace), diskOK: !errors.Is(trace, errDiskTouched), gone: m.memoryGone(v.ID)}
 		}
 		var refused *fcRefused
 		isRefused := errors.As(err, &refused)
@@ -257,6 +274,11 @@ func (m *Manager) endFailed(v VM, t *trial) (died bool, trace error) {
 	if trace == nil {
 		if err := os.Remove(filepath.Join(m.vmDir(v.ID), loadMark)); err != nil && !os.IsNotExist(err) {
 			log.Printf("%s: %v", v.ID, err)
+		}
+		if t.moved {
+			if err := m.moveState(v.ID, stateLoading, vmstate); err != nil {
+				trace = fmt.Errorf("its state could not be put back: %w", err)
+			}
 		}
 	}
 	return died, trace
@@ -336,10 +358,15 @@ func (m *Manager) setAside(id string) bool {
 
 // putAside is setAside with its error. If the move fails, the pair is put back together in
 // the VM's root and the load mark names it: no start loads it then (mayHaveRun), and a start
-// that cannot set it aside fails rather than cold boot, which would delete it.
+// that cannot set it aside fails rather than cold boot, which would delete it. A state that
+// could not be marked (stateLoading) is removed instead: there is nothing else to tell it by.
 func (m *Manager) putAside(id string) (bool, error) {
 	root, kept := m.root(id), filepath.Join(m.vmDir(id), keptDir)
-	if !exists(filepath.Join(root, vmstate)) || !exists(filepath.Join(root, memFile)) {
+	state := vmstate
+	if !exists(filepath.Join(root, state)) {
+		state = stateLoading
+	}
+	if !exists(filepath.Join(root, state)) || !exists(filepath.Join(root, memFile)) {
 		return false, nil
 	}
 	rename := m.rename
@@ -351,26 +378,39 @@ func (m *Manager) putAside(id string) (bool, error) {
 		err = os.Mkdir(kept, 0o700)
 	}
 	if err == nil { // vmstate first: the pair is only a snapshot while both exist
-		err = rename(filepath.Join(root, vmstate), filepath.Join(kept, vmstate))
+		err = rename(filepath.Join(root, state), filepath.Join(kept, vmstate))
 		if err == nil {
 			if err = rename(filepath.Join(root, memFile), filepath.Join(kept, memFile)); err != nil {
-				err = errors.Join(err, rename(filepath.Join(kept, vmstate), filepath.Join(root, vmstate)))
+				err = errors.Join(err, rename(filepath.Join(kept, vmstate), filepath.Join(root, state)))
 			}
 		}
 	}
-	if err != nil {
+	switch {
+	case err == nil:
+		log.Printf("%s: this memory is not loaded again: kept in %s", id, kept)
+		return true, nil
+	case state == stateLoading:
+		log.Printf("%s: set memory aside: %v (it is removed: it could not be marked as loaded either)", id, err)
+		return true, errors.Join(fmt.Errorf("setting its memory aside: %w", err), os.Remove(filepath.Join(root, state)))
+	case !m.mayHaveRun(id):
 		err = errors.Join(err, m.writeLoadMark(id, true))
-		log.Printf("%s: set memory aside: %v (it stays in place, marked as loaded)", id, err)
-		return true, fmt.Errorf("setting its memory aside: %w", err)
 	}
-	log.Printf("%s: this memory is not loaded again: kept in %s", id, kept)
-	return true, nil
+	log.Printf("%s: set memory aside: %v (it stays in place)", id, err)
+	return true, fmt.Errorf("setting its memory aside: %w", err)
+}
+
+// memoryGone: memory that was to be set aside is neither there nor in its place.
+func (m *Manager) memoryGone(id string) bool {
+	return !exists(filepath.Join(m.vmDir(id), keptDir, vmstate)) && !exists(filepath.Join(m.root(id), vmstate))
 }
 
 // dropKept forgets memory that was set aside.
 func (m *Manager) dropKept(id string) error { return os.RemoveAll(filepath.Join(m.vmDir(id), keptDir)) }
 
-var errMayHaveRun = &resumeErr{err: errors.New("boatd or the host went down meanwhile")}
+// mayHaveRunText is the error of a VM whose memory was set aside after boatd or the host went down.
+func (m *Manager) mayHaveRunText(id string) string {
+	return (&resumeErr{err: errors.New("boatd or the host went down meanwhile"), gone: m.memoryGone(id)}).Error()
+}
 
 // settleAdopted ends the trial of a live VM whose boatd died before its guest answered.
 // The caller holds v's lock.

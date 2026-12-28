@@ -1369,19 +1369,21 @@ func (m *Manager) reconcile() error {
 		if _, ok := m.snaps[s.ID]; !ok {
 			continue // went with a VM whose interrupted delete was just finished
 		}
-		if s.Unsynced {
+		if s.Unsynced && fateOf(false, false, rebooted) == keepMemory {
+			m.startSyncSaved(s.ID)
+		} else if s.Unsynced {
 			// Maybe a host crash before the fsync: keep the disk, drop the memory.
 			log.Printf("%s: snapshot memory was not synced; it restores cold", s.ID)
 			os.Remove(filepath.Join(m.snapDir(s.ID), vmstate))
 			os.Remove(filepath.Join(m.snapDir(s.ID), memFile))
-			s.HasMem, s.Unsynced = false, false
+			s.HasMem, s.Unsynced, s.SyncFailed = false, false, false
 			if err := writeJSONAtomic(filepath.Join(m.snapDir(s.ID), "snap.json"), s, 0o600); err != nil {
 				return err
 			}
 			m.snaps[s.ID] = s
 		}
 	}
-	promotedAdopted := false
+	adopted := false // the ruleset has to learn of it
 	for _, v := range vms {
 		if v.PID == 0 {
 			if pid := m.launchedPID(v); pid > 0 {
@@ -1396,111 +1398,58 @@ func (m *Manager) reconcile() error {
 			if v.Spare {
 				delVMNet(m.run, v) // resumeAll deletes it
 			}
-			nv := v.clone()
+			nv, err := m.memoryAfterRestart(v.clone(), rebooted)
+			if err != nil {
+				return err
+			}
 			nv.State, nv.PID, nv.AgentReady, nv.ResumeOnBoot = Forking, 0, false, false
-			if nv.HasSnapshot && !nv.SnapSynced {
-				os.Remove(filepath.Join(m.root(v.ID), vmstate))
-				os.Remove(filepath.Join(m.root(v.ID), memFile))
-				nv.HasSnapshot = false
-			}
 			m.mu.Lock()
-			err := m.commitLocked(v, nv, "")
+			err = m.commitLocked(v, nv, "")
 			m.mu.Unlock()
 			if err != nil {
 				return err
 			}
-			continue
-		}
-		if v.SnapPending && rebooted {
-			if v, err = m.dropPending(v); err != nil {
-				return err
-			}
-		}
-		if v.State == Stopped && v.SnapPending {
-			continue // the next start puts it in place
-		}
-		if v.State == Stopped && m.mayHaveRun(v.ID) { // the host died before the start's record was durable
-			m.setAside(v.ID)
-			if _, err := m.update(v.ID, "", func(x *VM) { x.HasSnapshot, x.SnapSynced, x.Error = false, false, errMayHaveRun.Error() }); err != nil {
-				return err
-			}
-			continue
-		}
-		if v.State == Stopped && v.HasSnapshot && !v.SnapSynced && !rebooted {
-			m.startSyncSnapshot(v.ID) // only boatd went down: the page cache still has it
-			continue
-		}
-		if v.State == Stopped && v.HasSnapshot && !v.SnapSynced {
-			// Maybe a host crash before the fsync: the memory file cannot be trusted.
-			log.Printf("%s: stop snapshot was not synced; the next start cold-boots", v.ID)
-			nv := v.clone()
-			nv.HasSnapshot = false
-			os.Remove(filepath.Join(m.root(v.ID), vmstate))
-			os.Remove(filepath.Join(m.root(v.ID), memFile))
-			m.mu.Lock()
-			err := m.commitLocked(v, nv, "")
-			m.mu.Unlock()
-			if err != nil {
-				return err
-			}
+			m.startSyncSnapshot(v.ID)
 			continue
 		}
 		alive := v.PID > 0 && m.procs.Alive(v.PID, v.ID)
-		saved := !rebooted && m.savedByStop(v.ID) // a stop went that far, recorded or not
-		if alive && v.State == Running && !saved {
+		if alive && m.runsOn(v, rebooted) {
 			if alive = m.adoptPager(v.ID, v.PID); !alive {
 				v.Error = errPagerEnded
-			}
-		}
-		if alive && v.State == Running && !saved { // saved: to resume its guest would make that memory stale
-			v = m.dropCutDump(v)
-			if rebooted { // so host-boot is missing or old: no telling whether this state was loaded, and the guest runs on now
-				if err := m.dropLoaded(v.ID); err != nil {
-					log.Printf("%s: drop vmstate: %v (tried again once its guest answers)", v.ID, err)
-				}
-			}
-			if m.cfg.standaloneReady(v) {
-				if _, err := m.update(v.ID, "", func(x *VM) { x.SSHPolicyReady = true }); err != nil {
+			} else {
+				wasStopping := v.State == Stopping
+				if v, err = m.adopt(v, rebooted); err != nil {
 					return err
 				}
-				promotedAdopted = true
-			}
-			done := m.procs.Adopt(v.PID, v.ID)
-			go m.settle(v, done)
-			for _, p := range l2Pins(m.cfg, v) { // a VM started by a boatd without them
-				if err := m.run("", p[0], p[1:]...); err != nil {
-					log.Printf("%s: %v", v.ID, err)
+				if m.cfg.standaloneReady(v) {
+					if _, err := m.update(v.ID, "", func(x *VM) { x.SSHPolicyReady = true }); err != nil {
+						return err
+					}
 				}
+				adopted = adopted || wasStopping || m.cfg.standaloneReady(v)
+				continue
 			}
-			m.dones[v.ID] = done
-			go m.watch(v.ID, v.PID, done)
-			continue
 		}
-		if alive { // crashed mid-operation: the VM is in an unknown state
+		if alive { // crashed mid-operation, or paused for good by a stop
 			m.procs.Kill(v.PID)
 		}
 		if !v.State.active() {
+			if err := m.settleStopped(v, rebooted); err != nil {
+				return err
+			}
 			continue
 		}
 		root := m.root(v.ID)
-		cut := v.State == Stopping && !v.SnapPending && exists(filepath.Join(root, snapState))
-		if !v.SnapPending { // else a start was about to use it
-			os.Remove(filepath.Join(root, snapState))
-		}
 		for _, p := range []string{filepath.Join(root, snapDiff), filepath.Join(root, memNew), filepath.Join(m.vmDir(v.ID), memStage)} {
 			os.Remove(p)
 		}
-		// Loaded, or of a time before the host went down: not a memory to trust.
-		aside := !saved && m.setAside(v.ID)
-		nv := m.deadState(v)
-		if aside && nv.State == Stopped {
-			nv.Error = errMayHaveRun.Error()
-		} else if cut && nv.State == Stopped && !nv.HasSnapshot {
-			nv.Error = "boatd ended before a stop had put the vm's memory in place: the next start boots from the disk"
+		nv, err := m.deadState(v, rebooted)
+		if err != nil {
+			return err
 		}
 		// It was running and nobody stopped it: boatd or the host died. Its memory
 		// is gone; bring it back cold from its disk (see resumeAll).
-		nv.ResumeOnBoot = nv.ResumeOnBoot || (v.State == Running && !alive && !saved && nv.State == Stopped && m.cfg.ResumeCrashed)
+		nv.ResumeOnBoot = nv.ResumeOnBoot || (v.State == Running && !alive && !nv.HasSnapshot && nv.State == Stopped && m.cfg.ResumeCrashed)
 		billed := v
 		if v.StartedAt != nil && m.usage.hasVM(v.ID, *v.StartedAt) {
 			// The stop that ended this run closed its interval in the ledger, but its
@@ -1508,7 +1457,7 @@ func (m *Manager) reconcile() error {
 			billed.StartedAt = nil
 		}
 		m.mu.Lock()
-		err := m.commitLocked(billed, nv, "boatd restart")
+		err = m.commitLocked(billed, nv, "boatd restart")
 		m.mu.Unlock()
 		if err != nil {
 			return err
@@ -1516,7 +1465,7 @@ func (m *Manager) reconcile() error {
 		delVMNet(m.run, v)
 		m.startSyncSnapshot(v.ID)
 	}
-	if promotedAdopted {
+	if adopted {
 		return m.syncNet()
 	}
 	return nil
@@ -1551,18 +1500,31 @@ func (m *Manager) dropUnfinishedSnapshots() {
 	}
 }
 
-func (m *Manager) deadState(v VM) VM {
-	nv := v.clone()
-	root := m.root(v.ID)
-	nv.PID, nv.AgentReady = 0, false
-	nv.HasSnapshot = exists(filepath.Join(root, vmstate)) && exists(filepath.Join(root, memFile))
-	nv.SnapSynced = false // that was about an earlier stop's files
-	nv.SnapPending = nv.SnapPending && exists(filepath.Join(root, snapState))
-	nv.State = Stopped
-	if !exists(filepath.Join(root, diskFile)) {
+func (m *Manager) deadState(v VM, rebooted bool) (VM, error) {
+	nv, err := m.memoryAfterRestart(v.clone(), rebooted)
+	nv.PID, nv.AgentReady, nv.State = 0, false, Stopped
+	if v.State == Stopping && !nv.HasSnapshot && !nv.SnapPending && nv.Error == v.Error && nv.Error != errPagerEnded {
+		nv.Error = errStopCut
+	}
+	if !exists(filepath.Join(m.root(v.ID), diskFile)) {
 		nv.State, nv.Error = Error, "disk missing after an interrupted "+string(v.State)
 	}
-	return nv
+	return nv, err
+}
+
+// settleStopped is what a restart means for a VM that was not up.
+func (m *Manager) settleStopped(v VM, rebooted bool) error {
+	if m.tombstoned(v.ID) {
+		return nil
+	}
+	nv, err := m.memoryAfterRestart(v.clone(), rebooted)
+	if err == nil && (nv.HasSnapshot != v.HasSnapshot || nv.SnapSynced != v.SnapSynced && v.HasSnapshot || nv.SnapPending != v.SnapPending || nv.Error != v.Error) {
+		m.mu.Lock()
+		err = m.commitLocked(v, nv, "")
+		m.mu.Unlock()
+	}
+	m.startSyncSnapshot(v.ID)
+	return err
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
@@ -1584,23 +1546,23 @@ func (m *Manager) flushUsage() {
 
 // watch marks a VM stopped when its firecracker exits on its own (guest
 // reboot/poweroff, crash). Exits caused by our own ops find PID changed.
-func (m *Manager) watch(id string, pid int, done <-chan struct{}) {
+func (m *Manager) watch(id string, pid int, done <-chan struct{}) (ended bool) {
 	select {
 	case <-done:
 	case <-m.watchStop:
-		return
+		return false
 	}
 	closeAgentConns(filepath.Join(m.root(id), vsockUDS)) // the VMM is gone: so are its vsock conns
 	unlock := m.lock(id)
 	defer unlock()
 	select {
 	case <-m.watchStop:
-		return
+		return false
 	default:
 	}
 	v, err := m.get(id)
 	if err != nil || v.PID != pid || v.State != Running {
-		return
+		return false
 	}
 	log.Printf("%s: firecracker pid %d exited on its own (cgroup oom_kill %d)", id, pid, m.oomKills(id))
 	why := m.whyEnded(id)
@@ -1613,7 +1575,7 @@ func (m *Manager) watch(id string, pid int, done <-chan struct{}) {
 		}
 		v.State, v.PID, v.HasSnapshot, v.AgentReady = Stopped, 0, false, false
 		if aside {
-			v.Error = errMayHaveRun.Error()
+			v.Error = m.mayHaveRunText(id)
 		} else if why != "" {
 			v.Error = why
 		}
@@ -1621,6 +1583,7 @@ func (m *Manager) watch(id string, pid int, done <-chan struct{}) {
 		log.Printf("%s: %v", id, err)
 	}
 	m.syncNet()
+	return true
 }
 
 // killWait kills the VM's firecracker and waits for it to be gone.

@@ -186,6 +186,7 @@ func (m *Manager) prepareCreate(ctx context.Context, r CreateReq, warm string) (
 			return createPlan{}, errf(404, "snapshot not found")
 		}
 		base.Image, base.Size, base.VCPU, base.MemMiB, base.DiskGiB = sn.Image, sn.Size, sn.VCPU, sn.MemMiB, sn.DiskGiB
+		base.SyncFailed = sn.SyncFailed
 		base.FromSnapshot, src, restore = sn.ID, m.snapDir(sn.ID), sn.HasMem && !r.FreshBoot
 		if sn.NoEnv || sn.Labels["boat.no_env"] == "1" {
 			if base.Labels == nil {
@@ -349,6 +350,7 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, tr *trial, syncBefore 
 	closeAgentConns(filepath.Join(root, vsockUDS))
 	if !restore { // a cold boot has no memory base
 		os.Remove(filepath.Join(root, vmstate))
+		os.Remove(filepath.Join(root, stateLoading))
 		os.Remove(filepath.Join(root, memFile))
 	}
 	m.rmVCPUCgroup(v.ID) // the last run's: the jailer's cgroup goes back to a plain domain
@@ -400,7 +402,8 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, tr *trial, syncBefore 
 	}
 	stage(ctx, "vcpus", t)
 	return m.update(v.ID, "", func(x *VM) {
-		x.HasSnapshot, x.SnapPending, x.Error, x.DiffOK = false, false, "", m.cfg.DiffSnapshots
+		x.HasSnapshot, x.SnapPending, x.Error = false, false, ""
+		x.DiffOK, x.SyncFailed = m.cfg.DiffSnapshots && !x.SyncFailed, false // nothing to build on: see SyncFailed
 		if x.Spare {
 			return // not running for anybody: see takeSpare
 		}
@@ -491,7 +494,10 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 	if v.State == Stopping { // what it had before the first of the stops that failed
 		originalSSH.SSHPolicyReady = v.sshReadyBeforeStop
 	}
-	if v, err = m.update(id, reason, func(x *VM) { x.State, x.sshReadyBeforeStop = Stopping, originalSSH.SSHPolicyReady }); err != nil {
+	if v, err = m.update(id, reason, func(x *VM) {
+		x.State, x.sshReadyBeforeStop = Stopping, originalSSH.SSHPolicyReady
+		x.ResumeOnBoot = x.ResumeOnBoot || resumeOnBoot // now: this stop may be cut short
+	}); err != nil {
 		return v, err
 	}
 	if err := m.syncQuarantine(originalSSH); err != nil {
@@ -533,7 +539,8 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopResumeWait)
 			rerr := resumeAfterSnapshot(rctx, newFC(filepath.Join(root, apiSock)))
 			cancel()
-			if rerr != nil {
+			paused := rerr != nil
+			if paused {
 				gone = m.vmmEnded(id)
 				rerr = fmt.Errorf("the vm is left paused, stop it again (force: without its memory): %w", rerr)
 			} else {
@@ -547,7 +554,7 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 				log.Printf("%s: resume after a failed stop: %v", id, rerr)
 			}
 			if !gone {
-				return v, errors.Join(errf(http.StatusInsufficientStorage, "stop: memory not saved. If the disk is full, free space. Then stop it again, or stop with force to discard its memory: %v", err), rerr)
+				return v, errors.Join(errNotSaved(err, paused), rerr)
 			}
 		}
 		if !snap && !gone {
@@ -578,7 +585,7 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 	t1 := time.Now()
 	m.killWait(id, v.PID)
 	if gone && m.setAside(id) { // as in watch
-		lost = errMayHaveRun.Error()
+		lost = m.mayHaveRunText(id)
 	}
 	m.dumpDone(id) // its cgroup is gone with the VMM; no setMemLimits follows a stop
 	t2 := stage(ctx, "stop.kill", t1)
@@ -596,14 +603,11 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 	t3 := stage(ctx, "stop.install", t2)
 	delVMNet(m.run, v)
 	v, err = m.update(id, reason, func(x *VM) {
-		x.State, x.PID, x.HasSnapshot, x.SnapSynced, x.AgentReady, x.ExpiresAt = Stopped, 0, snap, false, false, nil
+		x.State, x.PID, x.HasSnapshot, x.SnapSynced, x.SyncFailed, x.AgentReady, x.ExpiresAt = Stopped, 0, snap, false, false, false, nil
 		if x.SnapPending = pending != nil; x.SnapPending {
 			x.Error = pending.Error()
 		} else if lost != "" {
 			x.Error = lost
-		}
-		if resumeOnBoot {
-			x.ResumeOnBoot = true
 		}
 	})
 	t4 := time.Now()
@@ -850,6 +854,11 @@ func (m *Manager) forkOpts(ctx context.Context, id, name, team string, labels ma
 	if err != nil {
 		return m.fail(c.ID, err)
 	}
+	if withMem && p.SyncFailed {
+		if c, err = m.update(c.ID, "", func(x *VM) { x.SyncFailed = true }); err != nil {
+			return m.fail(c.ID, err)
+		}
+	}
 	if pending {
 		c, err = m.update(c.ID, "", func(x *VM) { x.CopyReady, x.HasSnapshot = true, withMem })
 		stage(ctx, "durable", t3)
@@ -984,7 +993,7 @@ func (m *Manager) removeMemory(root string) error {
 	if rm == nil {
 		rm = os.Remove
 	}
-	for _, f := range []string{vmstate, snapState, memFile} {
+	for _, f := range []string{vmstate, stateLoading, snapState, memFile} {
 		if err := rm(filepath.Join(root, f)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("discard %s: %w", f, err)
 		}

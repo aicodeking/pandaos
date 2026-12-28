@@ -22,7 +22,18 @@ func errf(code int, f string, a ...any) error { return &apiErr{code: code, msg: 
 const (
 	codeHostCapacity   = "host_capacity"
 	codeNoReadyMachine = "no_ready_machine"
+	codeNotSaved       = "memory_not_saved"        // a stop was refused: the VM runs on
+	codeNotSavedPaused = "memory_not_saved_paused" // and its guest could not be resumed
 )
+
+func errNotSaved(err error, paused bool) error {
+	kind := codeNotSaved
+	if paused {
+		kind = codeNotSavedPaused
+	}
+	return &apiErr{code: http.StatusInsufficientStorage, kind: kind,
+		msg: fmt.Sprintf("stop: memory not saved. If the disk is full, free space. Then stop it again, or stop with force to discard its memory: %v", err)}
+}
 
 // errCapacity: the host cannot take this VM now (RAM, vCPUs, real free memory, addresses).
 func errCapacity(f string, a ...any) error {

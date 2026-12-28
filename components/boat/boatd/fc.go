@@ -102,13 +102,13 @@ func (c *fcClient) snapshot(ctx context.Context, typ, statePath, memPath string,
 // reseeds its CRNG on its own as well.
 //
 // paged: a pager listens on pagerSock and serves mem's pages (pager.go).
-func (c *fcClient) restore(ctx context.Context, trackDirty, paged bool) error {
+func (c *fcClient) restore(ctx context.Context, state string, trackDirty, paged bool) error {
 	backend := map[string]string{"backend_type": "File", "backend_path": memFile}
 	if paged {
 		backend = map[string]string{"backend_type": "Uffd", "backend_path": pagerSock}
 	}
 	return c.call(ctx, "PUT", "/snapshot/load", map[string]any{
-		"snapshot_path":     vmstate,
+		"snapshot_path":     state,
 		"mem_backend":       backend,
 		"resume_vm":         true,
 		"track_dirty_pages": trackDirty,

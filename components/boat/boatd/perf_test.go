@@ -219,6 +219,7 @@ func TestUnsyncedSnapshotRestoresCold(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tornVM, "vm.json"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	anotherBoot(t, m)
 	m2, err := newManager(m.cfg, h.run, h)
 	if err != nil {
 		t.Fatalf("a torn snap.json must not stop boatd: %v", err)

@@ -311,7 +311,7 @@ type snapSyncCall struct {
 func (m *Manager) startSyncSnapshot(id string) {
 	m.mu.Lock()
 	v, ok := m.vms[id]
-	if !ok || !v.HasSnapshot || v.SnapSynced {
+	if !ok || !v.HasSnapshot || v.SnapSynced || v.SyncFailed {
 		m.mu.Unlock()
 		return
 	}
@@ -364,7 +364,7 @@ func (m *Manager) syncSnapshot(id string) {
 	for {
 		m.mu.Lock()
 		v, ok := m.vms[id]
-		if !ok || !v.HasSnapshot || v.SnapSynced {
+		if !ok || !v.HasSnapshot || v.SnapSynced || v.SyncFailed {
 			m.mu.Unlock()
 			return
 		}
@@ -403,23 +403,32 @@ func (m *Manager) runSyncSnapshot(id string, syncFn func(string) (os.FileInfo, e
 	m.waitBootQuiet(postDumpSyncBootWait)
 	root := m.root(id)
 	var infos [2]os.FileInfo
+	failed := false
 	for i, f := range []string{memFile, vmstate} {
 		m.waitBootQuiet(postDumpSyncBootWait)
 		info, err := syncFn(filepath.Join(root, f))
-		if err != nil {
-			return // restored or deleted meanwhile
+		if err != nil && !os.IsNotExist(err) { // else restored or deleted meanwhile
+			log.Printf("%s: %v", id, err)
 		}
-		infos[i] = info
+		if failed = errors.Is(err, errFsync); err != nil && !failed {
+			return
+		}
+		if infos[i] = info; failed {
+			break
+		}
 	}
 	unlock := m.lock(id) // not racing Delete, which removes the dir vm.json lives in
 	defer unlock()
 	for i, f := range []string{memFile, vmstate} {
+		if infos[i] == nil {
+			continue // not reached
+		}
 		st, err := os.Lstat(filepath.Join(root, f))
 		if err != nil || !os.SameFile(infos[i], st) {
 			return // replaced or removed while syncing
 		}
 	}
-	m.update(id, "", func(x *VM) { x.SnapSynced = x.HasSnapshot })
+	m.update(id, "", func(x *VM) { x.SnapSynced, x.SyncFailed = x.HasSnapshot && !failed, x.HasSnapshot && failed })
 }
 
 // settleAfterDump starts the base's writeback now, so that the next merge finds
@@ -428,14 +437,19 @@ func (m *Manager) settleAfterDump(v VM, generation uint64) {
 	m.waitBootQuietWhile(postDumpSyncBootWait, func() bool {
 		return m.dumpGeneration(v.ID) == generation
 	})
+	failed := false
 	if m.dumpGeneration(v.ID) == generation {
 		if err := fsyncFile(filepath.Join(m.root(v.ID), memFile)); err != nil {
 			log.Printf("%s: flush mem: %v", v.ID, err)
+			failed = errors.Is(err, errFsync)
 		}
 	}
 	unlock := m.lock(v.ID) // not lowering the limits under the next dump's lift
 	defer unlock()
 	if m.dumpGeneration(v.ID) == generation {
+		if failed { // the next dump must not build on it
+			m.update(v.ID, "", func(x *VM) { x.DiffOK = false })
+		}
 		m.setMemLimits(v)
 	}
 }
@@ -453,16 +467,49 @@ func fsyncFile(path string) error {
 	return err
 }
 
+// errFsync: the kernel could not write a file. It reports that once and may take the pages for
+// clean then, so a second fsync that works does not say that they are on disk.
+var errFsync = errors.New("fsync failed")
+
 func fsyncFileInfo(path string) (os.FileInfo, error) {
 	f, err := openJail(path, os.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	if err := f.Sync(); err != nil {
+	st, err := f.Stat()
+	if err != nil {
 		return nil, err
 	}
-	return f.Stat()
+	if err := f.Sync(); err != nil {
+		return st, fmt.Errorf("%w: %w", errFsync, err)
+	}
+	return st, nil
+}
+
+// startSyncSaved is syncSaved in the background, once at a time: stopAll waits for it as for
+// a stop's (waitSnapSyncs).
+func (m *Manager) startSyncSaved(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.snaps[id]
+	if !ok || !s.Unsynced || s.SyncFailed || m.snapSyncs[id] != nil {
+		return
+	}
+	if m.snapSyncs == nil {
+		m.snapSyncs = map[string]*snapSyncCall{}
+	}
+	call := &snapSyncCall{done: make(chan struct{})}
+	m.snapSyncs[id] = call
+	go func() {
+		defer func() {
+			m.mu.Lock()
+			delete(m.snapSyncs, id)
+			close(call.done)
+			m.mu.Unlock()
+		}()
+		m.syncSaved(s)
+	}()
 }
 
 // syncSaved makes a saved snapshot's memory durable behind the API call: until
@@ -470,10 +517,24 @@ func fsyncFileInfo(path string) (os.FileInfo, error) {
 func (m *Manager) syncSaved(s Snapshot) {
 	m.waitBootQuiet(postDumpSyncBootWait)
 	dir := m.snapDir(s.ID)
+	m.mu.Lock()
+	syncFn := m.fsyncSnapFile
+	m.mu.Unlock()
+	if syncFn == nil {
+		syncFn = fsyncFileInfo
+	}
+	failed := false
 	for _, f := range []string{memFile, vmstate} {
 		m.waitBootQuiet(postDumpSyncBootWait)
-		if err := fsyncFile(filepath.Join(dir, f)); err != nil {
-			return // deleted meanwhile
+		_, err := syncFn(filepath.Join(dir, f))
+		if err != nil && !os.IsNotExist(err) { // else deleted meanwhile
+			log.Printf("%s: %v", s.ID, err)
+		}
+		if failed = errors.Is(err, errFsync); failed {
+			break
+		}
+		if err != nil {
+			return // tried again by tidy
 		}
 	}
 	m.snapDirMu.Lock()
@@ -485,7 +546,7 @@ func (m *Manager) syncSaved(s Snapshot) {
 		return // deleted while its files were synced: the dir is gone or going
 	}
 	s = cur // release may have changed PendingCopy since the sync started
-	s.Unsynced = false
+	s.Unsynced, s.SyncFailed = failed, failed
 	if err := writeJSONAtomic(filepath.Join(dir, "snap.json"), s, 0o600); err != nil {
 		log.Printf("%s: %v", s.ID, err)
 		return
@@ -717,7 +778,7 @@ func (m *Manager) createSnapshotOpts(ctx context.Context, vmID, name string, pen
 	if s.HasMem {
 		copyWS(m.vmDir(v.ID), dir)
 	}
-	s.Unsynced = s.HasMem
+	s.Unsynced, s.SyncFailed = s.HasMem, s.HasMem && v.SyncFailed
 	if err == nil {
 		// No fsync here: 3-4 s behind a dump in writeback. syncSaved persists it.
 		if pending {
@@ -736,7 +797,7 @@ func (m *Manager) createSnapshotOpts(ctx context.Context, vmID, name string, pen
 	m.snapsChangedLocked()
 	m.mu.Unlock()
 	if s.HasMem {
-		go m.syncSaved(s)
+		m.startSyncSaved(s.ID)
 	}
 	if !pending {
 		m.ev.publish(Event{Type: "snapshot.created", VMID: v.ID, SnapID: s.ID, Team: v.Team})

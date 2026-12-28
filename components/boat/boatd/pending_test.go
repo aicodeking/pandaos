@@ -174,7 +174,7 @@ func TestDroppedPendingMemoryLeavesAConsistentRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, err = m.dropPending(v); err != nil || v.SnapPending || v.HasSnapshot || v.SnapSynced || v.Error == "" {
+	if v, err = m.memoryAfterRestart(v, true); err != nil || v.SnapPending || v.HasSnapshot || v.SnapSynced || v.Error == "" {
 		t.Fatalf("%+v %v", v, err)
 	}
 }

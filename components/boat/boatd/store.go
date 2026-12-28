@@ -64,6 +64,7 @@ type VM struct {
 	PID          int               `json:"pid,omitempty"`
 	HasSnapshot  bool              `json:"has_snapshot"`           // stop snapshot (mem+vmstate) present
 	SnapSynced   bool              `json:"snap_synced,omitempty"`  // stop snapshot fsynced: safe after a host crash
+	SyncFailed   bool              `json:"sync_failed,omitempty"`  // an fsync of mem or vmstate failed: a later one that works proves nothing, and no dump may build on it
 	SnapPending  bool              `json:"snap_pending,omitempty"` // a stop saved its memory, but its state is still snapState (pending.go)
 	DiskGrown    bool              `json:"disk_grown,omitempty"`   // tell the guest after its next restore
 	AgentReady   bool              `json:"agent_ready"`
@@ -115,7 +116,8 @@ type Snapshot struct {
 	NoEnv       bool              `json:"no_env,omitempty"`
 	Protected   bool              `json:"protected,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`
-	Unsynced    bool              `json:"unsynced,omitempty"` // memory not fsynced yet: lost in a host crash
+	SyncFailed  bool              `json:"sync_failed,omitempty"` // as in VM: it stays unsynced
+	Unsynced    bool              `json:"unsynced,omitempty"`    // memory not fsynced yet: lost in a host crash
 	CreatedAt   time.Time         `json:"created_at"`
 }
 
