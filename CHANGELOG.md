@@ -54,6 +54,13 @@ All notable changes to PandaOS are documented here. The format follows
 - Boat: a stop that says the memory was saved keeps it through a boatd restart at any later moment, also
   if the disk was too full to record the stop. If the memory cannot be put in place, the stop fails with
   507 and the VM runs on.
+- Boat: a stop that is refused because the memory cannot be saved now says so (`memory_not_saved`, HTTP 507)
+  and what to do. Before, the API and the CLI showed "vm manager error". The VM also runs on if boatd restarts
+  while the disk is still full.
+- Boat: a boatd restart no longer drops the memory of a snapshot or prepared copy that was not synced yet.
+  Only a host reboot does. A sync that did not come about is tried again.
+- Boat: memory that ran is never loaded again, also if a full disk keeps boatd from marking it.
+- Boat: if boatd's shutdown is cut short, its VMs still come back with the next start.
 - Boat: memory that a failed start had put in place is no longer deleted after a host reboot, and a
   resize no longer asks to discard memory that was set aside.
 - A resize, fork or snapshot of a VM whose memory was saved but not put in place no longer ignores that
