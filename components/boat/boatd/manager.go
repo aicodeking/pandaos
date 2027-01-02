@@ -80,6 +80,8 @@ type Manager struct {
 	memMaxRetries      map[string]bool                        // VMs with a background memory.max restore loop (under mu)
 	snapSyncs          map[string]*snapSyncCall               // in-flight syncSnapshot calls per VM (under mu)
 	fsyncSnapFile      func(path string) (os.FileInfo, error) // test hook for syncSnapshot; nil = fsyncFileInfo
+	memSyncs           map[memInodeKey]*memSyncFlight         // in-flight fsyncs per shared mem inode (under mu)
+	failedMem          map[memInodeKey]bool                   // mem inodes whose fsync failed with errFsync (under mu)
 
 	storageCache storageCache // storage() walk results (snapshot.go)
 	usageCache   usageCache   // assembled Usage() reports (lifecycle.go)
@@ -119,6 +121,7 @@ type Manager struct {
 	hostCPU    int
 
 	memAvail      func() int      // MemAvailable in MiB; 0 = unknown
+	warmMu        sync.Mutex      // serializes warm template install/evict against each other
 	warming       map[string]bool // template builds in flight
 	warmSettle    time.Duration   // wait for free page reporting before saving a template
 	ballooned     bool            // only memoryPressure (one ticker goroutine) uses these two
@@ -1378,7 +1381,7 @@ func (m *Manager) reconcile() error {
 			os.Remove(filepath.Join(m.snapDir(s.ID), memFile))
 			s.HasMem, s.Unsynced, s.SyncFailed = false, false, false
 			if err := writeJSONAtomic(filepath.Join(m.snapDir(s.ID), "snap.json"), s, 0o600); err != nil {
-				return err
+				log.Printf("%s: reconcile: persist snapshot metadata: %v", s.ID, err)
 			}
 			m.snaps[s.ID] = s
 		}
@@ -1398,18 +1401,30 @@ func (m *Manager) reconcile() error {
 			if v.Spare {
 				delVMNet(m.run, v) // resumeAll deletes it
 			}
-			nv, err := m.memoryAfterRestart(v.clone(), rebooted)
-			if err != nil {
-				return err
+			nv, merr := m.memoryAfterRestart(v.clone(), rebooted)
+			if merr != nil {
+				log.Printf("%s: reconcile pending copy: %v", v.ID, merr)
+				nv.State, nv.PID, nv.AgentReady, nv.ResumeOnBoot = Error, 0, false, false
+				nv.HasSnapshot, nv.SnapSynced, nv.SnapPending, nv.Error = false, false, false, merr.Error()
+			} else {
+				nv.State, nv.PID, nv.AgentReady, nv.ResumeOnBoot = Forking, 0, false, false
 			}
-			nv.State, nv.PID, nv.AgentReady, nv.ResumeOnBoot = Forking, 0, false, false
 			m.mu.Lock()
-			err = m.commitLocked(v, nv, "")
-			m.mu.Unlock()
-			if err != nil {
-				return err
+			cerr := m.commitLocked(v, nv, "")
+			if cerr != nil {
+				log.Printf("%s: reconcile pending copy commit: %v", v.ID, cerr)
+				nv.State, nv.PID, nv.AgentReady, nv.ResumeOnBoot = Error, 0, false, false
+				if nv.Error == "" {
+					nv.Error = cerr.Error()
+				}
+				nv = m.stampLocked(v, nv)
+				m.dirty[v.ID] = true
+				m.applyLocked(v, nv, "")
 			}
-			m.startSyncSnapshot(v.ID)
+			m.mu.Unlock()
+			if merr == nil && cerr == nil {
+				m.startSyncSnapshot(v.ID)
+			}
 			continue
 		}
 		alive := v.PID > 0 && m.procs.Alive(v.PID, v.ID)
@@ -1418,24 +1433,26 @@ func (m *Manager) reconcile() error {
 				v.Error = errPagerEnded
 			} else {
 				wasStopping := v.State == Stopping
-				if v, err = m.adopt(v, rebooted); err != nil {
-					return err
-				}
-				if m.cfg.standaloneReady(v) {
-					if _, err := m.update(v.ID, "", func(x *VM) { x.SSHPolicyReady = true }); err != nil {
-						return err
+				if nv, aerr := m.adopt(v, rebooted); aerr != nil {
+					log.Printf("%s: reconcile adopt: %v", v.ID, aerr)
+				} else {
+					v = nv
+					if m.cfg.standaloneReady(v) {
+						if _, uerr := m.update(v.ID, "", func(x *VM) { x.SSHPolicyReady = true }); uerr != nil {
+							log.Printf("%s: reconcile standalone ssh ready: %v", v.ID, uerr)
+						}
 					}
+					adopted = adopted || wasStopping || m.cfg.standaloneReady(v)
+					continue
 				}
-				adopted = adopted || wasStopping || m.cfg.standaloneReady(v)
-				continue
 			}
 		}
 		if alive { // crashed mid-operation, or paused for good by a stop
 			m.procs.Kill(v.PID)
 		}
 		if !v.State.active() {
-			if err := m.settleStopped(v, rebooted); err != nil {
-				return err
+			if serr := m.settleStopped(v, rebooted); serr != nil {
+				log.Printf("%s: reconcile stopped: %v", v.ID, serr)
 			}
 			continue
 		}
@@ -1443,13 +1460,18 @@ func (m *Manager) reconcile() error {
 		for _, p := range []string{filepath.Join(root, snapDiff), filepath.Join(root, memNew), filepath.Join(m.vmDir(v.ID), memStage)} {
 			os.Remove(p)
 		}
-		nv, err := m.deadState(v, rebooted)
-		if err != nil {
-			return err
+		nv, derr := m.deadState(v, rebooted)
+		if derr != nil {
+			log.Printf("%s: reconcile dead vm: %v", v.ID, derr)
+			nv.State, nv.ResumeOnBoot = Error, false
+			nv.HasSnapshot, nv.SnapSynced, nv.SnapPending = false, false, false
+			if nv.Error == "" {
+				nv.Error = derr.Error()
+			}
 		}
 		// It was running and nobody stopped it: boatd or the host died. Its memory
 		// is gone; bring it back cold from its disk (see resumeAll).
-		nv.ResumeOnBoot = nv.ResumeOnBoot || (v.State == Running && !alive && !nv.HasSnapshot && nv.State == Stopped && m.cfg.ResumeCrashed)
+		nv.ResumeOnBoot = nv.ResumeOnBoot || (derr == nil && v.State == Running && !alive && !nv.HasSnapshot && nv.State == Stopped && !v.NeedIdentity && m.cfg.ResumeCrashed)
 		billed := v
 		if v.StartedAt != nil && m.usage.hasVM(v.ID, *v.StartedAt) {
 			// The stop that ended this run closed its interval in the ledger, but its
@@ -1457,13 +1479,18 @@ func (m *Manager) reconcile() error {
 			billed.StartedAt = nil
 		}
 		m.mu.Lock()
-		err = m.commitLocked(billed, nv, "boatd restart")
-		m.mu.Unlock()
-		if err != nil {
-			return err
+		cerr := m.commitLocked(billed, nv, "boatd restart")
+		if cerr != nil {
+			log.Printf("%s: reconcile commit: %v", v.ID, cerr)
+			nv = m.stampLocked(billed, nv)
+			m.dirty[v.ID] = true
+			m.applyLocked(billed, nv, "boatd restart")
 		}
+		m.mu.Unlock()
 		delVMNet(m.run, v)
-		m.startSyncSnapshot(v.ID)
+		if derr == nil && cerr == nil {
+			m.startSyncSnapshot(v.ID)
+		}
 	}
 	if adopted {
 		return m.syncNet()
@@ -1504,6 +1531,12 @@ func (m *Manager) deadState(v VM, rebooted bool) (VM, error) {
 	nv, err := m.memoryAfterRestart(v.clone(), rebooted)
 	nv.PID, nv.AgentReady, nv.State = 0, false, Stopped
 	nv.ResumeOnBoot, nv.ShutdownStop = nv.ResumeOnBoot || nv.ShutdownStop && v.State == Stopping, false
+	if v.NeedIdentity {
+		nv.State, nv.ResumeOnBoot = Error, false
+		if nv.Error == "" {
+			nv.Error = "boatd ended before the vm finished initializing"
+		}
+	}
 	if v.State == Stopping && !nv.HasSnapshot && !nv.SnapPending && nv.Error == v.Error && nv.Error != errPagerEnded {
 		nv.Error = errStopCut
 	}
@@ -1519,9 +1552,26 @@ func (m *Manager) settleStopped(v VM, rebooted bool) error {
 		return nil
 	}
 	nv, err := m.memoryAfterRestart(v.clone(), rebooted)
-	if err == nil && (nv.HasSnapshot != v.HasSnapshot || nv.SnapSynced != v.SnapSynced && v.HasSnapshot || nv.SnapPending != v.SnapPending || nv.Error != v.Error) {
+	if err != nil {
+		nv.State, nv.HasSnapshot, nv.SnapSynced, nv.SnapPending, nv.Error = Error, false, false, false, err.Error()
 		m.mu.Lock()
-		err = m.commitLocked(v, nv, "")
+		if cerr := m.commitLocked(v, nv, ""); cerr != nil {
+			nv = m.stampLocked(v, nv)
+			m.dirty[v.ID] = true
+			m.applyLocked(v, nv, "")
+			err = errors.Join(err, cerr)
+		}
+		m.mu.Unlock()
+		return err
+	}
+	if nv.HasSnapshot != v.HasSnapshot || nv.SnapSynced != v.SnapSynced && v.HasSnapshot || nv.SnapPending != v.SnapPending || nv.Error != v.Error {
+		m.mu.Lock()
+		if cerr := m.commitLocked(v, nv, ""); cerr != nil {
+			nv = m.stampLocked(v, nv)
+			m.dirty[v.ID] = true
+			m.applyLocked(v, nv, "")
+			err = cerr
+		}
 		m.mu.Unlock()
 	}
 	m.startSyncSnapshot(v.ID)

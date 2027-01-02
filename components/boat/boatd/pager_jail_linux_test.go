@@ -46,7 +46,7 @@ func TestPagerIsLockedUp(t *testing.T) {
 	}
 	defer vmm.Process.Kill()
 	cfg := defaultConfig()
-	cfg.RunDir, cfg.CgroupParent, cfg.cgroupLimits = filepath.Join(base, "run"), parent, true
+	cfg.RunDir, cfg.CgroupParent, cfg.cgroupLimits, cfg.Jailer = filepath.Join(base, "run"), parent, true, "/usr/bin/jailer"
 	p := realProcs{cfg}
 	pid, err := p.StartPager(VM{ID: "vm-a"}, root, nil, nil, pagerCluster, uid, gid, vmm.Process.Pid)
 	if err != nil {

@@ -65,6 +65,9 @@ func (p realProcs) StartPager(v VM, root string, ws []pageRange, layers []*memLa
 	if !p.cfg.cgroupLimits || p.cfg.CgroupParent == "" {
 		return 0, errors.New("needs the VM's cgroup")
 	}
+	if p.cfg.Jailer == "" {
+		return 0, errors.New("needs the jailer")
+	}
 	if _, err := os.Stat(uffdDev); err != nil {
 		return 0, err // the jailer puts it into the jail; without it Firecracker could not load
 	}

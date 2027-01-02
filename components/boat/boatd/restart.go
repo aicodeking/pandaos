@@ -59,7 +59,7 @@ func (m *Manager) memoryAfterRestart(v VM, rebooted bool) (VM, error) {
 	}
 	// The load mark of a copy's first start is not synced: after a host crash nothing tells
 	// whether it ran.
-	synced := was.HasSnapshot && was.SnapSynced && !pending && (was.State != Forking || was.PendingCopy) && m.namesState(was)
+	synced := was.HasSnapshot && was.SnapSynced && !was.SnapPending && !pending && (was.State != Forking || was.PendingCopy) && m.namesState(was)
 	switch fateOf(!pending && (unmarked || m.mayHaveRun(v.ID)), synced, rebooted) {
 	case asideMemory:
 		m.setAside(v.ID)
@@ -101,12 +101,14 @@ func (m *Manager) pendingDump(v VM) bool {
 	return v.SnapPending && exists(filepath.Join(root, snapState)) && exists(filepath.Join(root, memFile))
 }
 
-// runsOn: the guest of the live VMM of v goes on. A stop that saved its memory, or a pending
-// one, has paused it for good: to resume it would make that memory stale. Any other stop that
-// boatd did not finish has not happened: perhaps it was refused, and the disk was too full to
-// record that. In every other state the VM was still on its way up.
+// runsOn: the guest of the live VMM of v goes on. A VM whose guest has not taken its own
+// identity yet (NeedIdentity) is never adopted: it still carries its template or parent's SSH
+// host keys and machine-id, and has not received its env. A stop that saved its memory, or a
+// pending one, has paused it for good: to resume it would make that memory stale. Any other
+// stop that boatd did not finish has not happened: perhaps it was refused, and the disk was
+// too full to record that. In every other state the VM was still on its way up.
 func (m *Manager) runsOn(v VM, rebooted bool) bool {
-	if v.State != Running && v.State != Stopping {
+	if v.NeedIdentity || (v.State != Running && v.State != Stopping) {
 		return false
 	}
 	return rebooted || !m.savedByStop(v.ID) && !m.pendingDump(v)
@@ -137,13 +139,15 @@ func (m *Manager) adopt(v VM, rebooted bool) (VM, error) {
 		}
 	}
 	done := m.procs.Adopt(v.PID, v.ID)
+	m.mu.Lock()
+	m.dones[v.ID] = done
+	m.mu.Unlock()
 	go m.settle(v, done)
 	for _, p := range l2Pins(m.cfg, v) { // a VM started by a boatd without them
 		if err := m.run("", p[0], p[1:]...); err != nil {
 			log.Printf("%s: %v", v.ID, err)
 		}
 	}
-	m.dones[v.ID] = done
 	t0 := time.Now()
 	go func() {
 		// boatd's shutdown may have told this guest to shut down, too: then it is not back yet.

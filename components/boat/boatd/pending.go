@@ -41,7 +41,7 @@ func (m *Manager) placeSaved(id string, ends bool) (pending, err error) {
 // full disk or a crash cut short goes, or it would be taken to name the next state too.
 func (m *Manager) dropLoaded(id string) error {
 	mark := filepath.Join(m.vmDir(id), loadMark)
-	drop := []string{filepath.Join(m.root(id), vmstate)}
+	drop := []string{filepath.Join(m.root(id), vmstate), filepath.Join(m.root(id), stateLoading)}
 	if b, err := os.ReadFile(mark); err == nil && !bytes.HasSuffix(b, []byte("\n")) {
 		drop = append(drop, mark)
 	}
@@ -61,7 +61,7 @@ func (m *Manager) savedByStop(id string) bool {
 }
 
 func tryAgain(err error) error {
-	return fmt.Errorf("the vm's memory was saved, but %w (the next start tries again; a start with fresh_boot discards it)", err)
+	return fmt.Errorf("the vm's memory was saved, but %w (the next start, fork or snapshot tries again; a start with fresh_boot discards it)", err)
 }
 
 // installState makes the state that a stop saved the VM's vmstate. Nothing to rename: done before.

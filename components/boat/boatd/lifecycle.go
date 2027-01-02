@@ -85,8 +85,12 @@ func (m *Manager) Create(ctx context.Context, r CreateReq) (v VM, err error) {
 		return VM{}, err
 	}
 	warm := ""
+	var warmInfo os.FileInfo
 	if r.Snapshot == "" {
 		warm = m.warmTemplate(r.Image, r.Size)
+		if warm != "" {
+			warmInfo, _ = os.Stat(warm)
+		}
 		// A background build must outlive this request.
 		defer m.ensureWarm(context.WithoutCancel(ctx), r.Image, r.Size)
 	}
@@ -107,9 +111,11 @@ func (m *Manager) Create(ctx context.Context, r CreateReq) (v VM, err error) {
 	defer func() { end(v.ID, err) }()
 	v, err = m.createFrom(ctx, r, warm)
 	var refused *apiErr
-	// A quota refusal or a client that went away says nothing about the template.
-	if err != nil && warm != "" && !errors.As(err, &refused) && ctx.Err() == nil {
-		os.RemoveAll(warm) // maybe from another Firecracker or kernel: the next create boots cold
+	var cold *coldBootErr
+	// A quota refusal or a client that went away says nothing about the template;
+	// coldBootErr already evicted the failed template before attempting cold boot.
+	if err != nil && warm != "" && !errors.As(err, &refused) && !errors.As(err, &cold) && ctx.Err() == nil {
+		m.evictWarm(warm, warmInfo) // maybe from another Firecracker or kernel: the next create boots cold
 	}
 	return v, err
 }
@@ -141,6 +147,7 @@ func (m *Manager) createFrom(ctx context.Context, r CreateReq, warm string) (VM,
 type createPlan struct {
 	base     VM
 	src      string
+	srcInfo  os.FileInfo // of warm template dir when !sameTeam (see evictWarm)
 	restore  bool
 	sameTeam bool // src is the team's own (see copyMem)
 	env      map[string]string
@@ -178,6 +185,7 @@ func (m *Manager) prepareCreate(ctx context.Context, r CreateReq, warm string) (
 	base := VM{Name: r.Name, Team: r.Team, Image: r.Image, Size: r.Size, VCPU: s.VCPU, MemMiB: s.MemMiB,
 		DiskGiB: s.DiskGiB, Labels: r.Labels, TTLS: r.TTLS, IdleStopS: r.IdleStopS}
 	src, restore := m.imageDir(r.Image), false
+	var srcInfo os.FileInfo
 	if r.Snapshot != "" {
 		m.mu.Lock()
 		sn, ok := m.snaps[r.Snapshot]
@@ -198,6 +206,7 @@ func (m *Manager) prepareCreate(ctx context.Context, r CreateReq, warm string) (
 		}
 	} else if warm != "" {
 		src, restore = warm, true
+		srcInfo, _ = os.Stat(warm)
 	} else if !exists(filepath.Join(src, diskFile)) || !exists(filepath.Join(src, kernFile)) {
 		return createPlan{}, errf(400, "image %q is not installed", r.Image)
 	}
@@ -207,7 +216,7 @@ func (m *Manager) prepareCreate(ctx context.Context, r CreateReq, warm string) (
 	if err := ctx.Err(); err != nil { // the last chance: from its allocation on, the VM comes up
 		return createPlan{}, err
 	}
-	return createPlan{base: base, src: src, restore: restore, sameTeam: warm == "", env: r.Env, failFast: r.FailFast}, nil
+	return createPlan{base: base, src: src, srcInfo: srcInfo, restore: restore, sameTeam: warm == "", env: r.Env, failFast: r.FailFast}, nil
 }
 
 // finishCreate materializes and boots v, allocated from p.
@@ -235,14 +244,16 @@ func (m *Manager) finishCreateSync(ctx context.Context, v VM, p createPlan, allo
 	if err == nil {
 		return nv, nil
 	}
-	_, err = m.failUp(v.ID, err, Error, syncNet)
 	var cold *coldBootErr
 	if errors.As(err, &cold) {
+		_, err = m.failUp(v.ID, err, Error, false)
 		unlock()
 		if _, derr := m.deleteVM(context.WithoutCancel(ctx), v.ID, syncNet); derr != nil {
 			log.Printf("%s: deleting a create that failed twice: %v", v.ID, derr)
 		}
+		return VM{}, err
 	}
+	_, err = m.failUp(v.ID, err, Error, syncNet)
 	return VM{}, err
 }
 
@@ -419,12 +430,13 @@ func (m *Manager) bootWithSync(ctx context.Context, v VM, tr *trial, syncBefore 
 		log.Printf("%s: vCPU threads stay with the VMM thread: %v", v.ID, err)
 	}
 	stage(ctx, "vcpus", t)
-	if m.cfg.DiffSnapshots && !v.SyncFailed {
+	tainted := v.SyncFailed || (restore && m.isMemTainted(filepath.Join(root, memFile)))
+	if m.cfg.DiffSnapshots && !tainted {
 		m.noteBase(v.ID, pid)
 	}
 	return m.update(v.ID, "", func(x *VM) {
 		x.HasSnapshot, x.SnapPending, x.Error = false, false, ""
-		x.DiffOK, x.SyncFailed = m.cfg.DiffSnapshots && !x.SyncFailed, false // nothing to build on: see SyncFailed
+		x.DiffOK, x.SyncFailed = m.cfg.DiffSnapshots && !tainted, false // nothing to build on: see SyncFailed
 		if x.Spare {
 			return // not running for anybody: see takeSpare
 		}
@@ -529,9 +541,13 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 	var pending error                             // the memory is saved, but not in place
 	snap, gone := false, !force && m.vmmEnded(id) // gone: its VMM ended by itself
 	if !force && !gone {
-		err = m.checkFloor(uint64(v.MemMiB) << 20) // a diff is usually far smaller; plan for a full one
 		if m.cfg.HugePages {
 			err = errHugePages // a memory file it could not restore: shut down instead
+		} else {
+			err = m.checkFloor(uint64(v.MemMiB) << 20) // a diff is usually far smaller; plan for a full one
+			if err != nil && m.yieldSpares(err) {
+				err = m.checkFloor(uint64(v.MemMiB) << 20)
+			}
 		}
 		dumped := false // tried and failed, as opposed to refused by the floor (which stops cold)
 		ends := false   // the VM ends in any case: nobody is there to retry
@@ -617,7 +633,7 @@ func (m *Manager) stopOpts(ctx context.Context, id, reason string, force, bgSync
 		}
 	}
 	if !snap && pending == nil {
-		for _, f := range []string{memFile, vmstate, snapState, snapDiff, memNew} {
+		for _, f := range []string{memFile, vmstate, stateLoading, snapState, snapDiff, memNew} {
 			os.Remove(filepath.Join(root, f))
 		}
 	}
@@ -682,6 +698,38 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 	if m.tombstoned(id) {
 		return VM{}, errf(http.StatusConflict, "vm is being deleted: its removal failed and is retried in the background")
 	}
+	if freshBoot {
+		for {
+			m.mu.Lock()
+			old, ok := m.vms[id]
+			switch {
+			case !ok:
+				err = errNotFound
+			case old.PendingCopy:
+				err = errf(http.StatusConflict, "copy is awaiting authorization")
+			case old.State != Stopped && old.State != Error:
+				err = errf(http.StatusConflict, "fresh_boot needs a stopped vm (it is %s): stop it first", old.State)
+			default:
+				err = m.quotaLocked(old.Team, Size{old.VCPU, old.MemMiB, old.DiskGiB}, id)
+			}
+			m.mu.Unlock()
+			if err == nil {
+				break
+			}
+			if m.yieldSpares(err) {
+				continue
+			}
+			return VM{}, err
+		}
+		// vmstate first: the pair is only a snapshot while both exist. Discard before
+		// committing State=Starting so a crash between commit and removal can never leave
+		// SnapPending/vmstate on disk to replay old RAM. A removal that fails (other than
+		// "already gone") fails the start: booting would restore the memory fresh_boot
+		// promises to discard.
+		if derr := errors.Join(m.removeMemory(m.root(id)), m.dropKept(id)); derr != nil {
+			return m.fail(id, derr)
+		}
+	}
 	m.mu.Lock()
 	old, ok := m.vms[id]
 	var finish func() error // the deferred vm.json write, run after m.mu is released
@@ -716,7 +764,7 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 				nv.TTLS = *ttlS
 			}
 			if freshBoot {
-				nv.HasSnapshot, nv.SnapSynced = false, false
+				nv.HasSnapshot, nv.SnapSynced, nv.SnapPending = false, false, false
 			}
 			nv, finish = m.commitDeferLocked(old, nv, "")
 		}
@@ -729,18 +777,13 @@ func (m *Manager) startVM(ctx context.Context, id string, env map[string]string,
 		return m.startVM(ctx, id, env, ttlS, freshBoot)
 	}
 	if err != nil {
+		if freshBoot && finish == nil {
+			m.update(id, "", func(x *VM) { x.HasSnapshot, x.SnapSynced, x.SnapPending = false, false, false })
+		}
 		return VM{}, err
 	}
 	v, _ := m.get(id)
 	root := m.root(id)
-	if freshBoot {
-		// vmstate first: the pair is only a snapshot while both exist. A removal that
-		// fails (other than "already gone") fails the start: booting would restore the
-		// memory fresh_boot promises to discard.
-		if derr := errors.Join(m.removeMemory(root), m.dropKept(id)); derr != nil {
-			return m.fail(id, derr)
-		}
-	}
 	if !freshBoot {
 		if v, err = m.placePending(v); err != nil { // a cold boot would delete the memory
 			_, ferr := m.fail(id, err)
@@ -876,7 +919,7 @@ func (m *Manager) forkOpts(ctx context.Context, id, name, team string, labels ma
 	if err != nil {
 		return m.fail(c.ID, err)
 	}
-	if withMem && p.SyncFailed {
+	if withMem && (p.SyncFailed || m.isMemTainted(filepath.Join(m.root(c.ID), memFile))) {
 		if c, err = m.update(c.ID, "", func(x *VM) { x.SyncFailed = true }); err != nil {
 			return m.fail(c.ID, err)
 		}
@@ -990,7 +1033,7 @@ func (m *Manager) releaseCopy(ctx context.Context, id string, env map[string]str
 	v, err = m.update(id, "", func(x *VM) {
 		x.PendingCopy, x.CopyReady, x.NeedIdentity = false, false, true // an older boatd did not write need_identity
 		if freshBoot {
-			x.HasSnapshot, x.SnapSynced = false, false
+			x.HasSnapshot, x.SnapSynced, x.SnapPending = false, false, false
 		}
 	})
 	if err != nil {
@@ -1058,7 +1101,7 @@ func (m *Manager) deleteVM(ctx context.Context, id string, syncNet bool) (VM, er
 		// there is no durable tombstone. Unlink payloads before syncfs so btrfs
 		// commits delayed refs and releases their extents before the retry.
 		m.hot.dropVM(id) // an open file keeps its space
-		for _, f := range []string{vmstate, memFile, diskFile, kernFile} {
+		for _, f := range []string{vmstate, stateLoading, snapState, snapDiff, memNew, memFile, diskFile, kernFile} {
 			if uerr := os.Remove(filepath.Join(m.root(id), f)); uerr != nil && !os.IsNotExist(uerr) {
 				log.Printf("%s: delete: reclaiming %s before tombstone retry: %v", id, f, uerr)
 			}

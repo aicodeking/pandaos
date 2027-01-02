@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"syscall"
 	"testing"
 	"unsafe"
@@ -184,7 +185,7 @@ func TestPagerRefusesALayoutOutsideItsFile(t *testing.T) {
 func TestStartPagerNeedsUserfaultfd(t *testing.T) {
 	defer func(d string) { uffdDev = d }(uffdDev)
 	uffdDev = filepath.Join(t.TempDir(), "none")
-	p := realProcs{Config{cgroupLimits: true, CgroupParent: "boat"}}
+	p := realProcs{Config{cgroupLimits: true, CgroupParent: "boat", Jailer: "/usr/bin/jailer"}}
 	if _, err := p.StartPager(VM{ID: "vm-a"}, t.TempDir(), nil, nil, pagerCluster, 1, 1, os.Getpid()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("started without a userfaultfd: %v", err)
 	}
@@ -193,6 +194,13 @@ func TestStartPagerNeedsUserfaultfd(t *testing.T) {
 func TestStartPagerNeedsTheVMsCgroup(t *testing.T) {
 	if _, err := (realProcs{}).StartPager(VM{ID: "vm-a"}, t.TempDir(), nil, nil, pagerCluster, 1, 1, os.Getpid()); err == nil || errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("started without a cgroup: %v", err)
+	}
+}
+
+func TestStartPagerNeedsJailer(t *testing.T) {
+	p := realProcs{Config{cgroupLimits: true, CgroupParent: "boat"}}
+	if _, err := p.StartPager(VM{ID: "vm-a"}, t.TempDir(), nil, nil, pagerCluster, 1, 1, os.Getpid()); err == nil || !strings.Contains(err.Error(), "jailer") {
+		t.Fatalf("started without jailer: %v", err)
 	}
 }
 

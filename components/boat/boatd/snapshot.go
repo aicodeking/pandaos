@@ -311,7 +311,159 @@ func copyExtentsPaced(src, dst string, pace func(int64)) ([]pageRange, error) {
 }
 
 type snapSyncCall struct {
+	done   chan struct{}
+	resync bool // another snapshot arrived while this sync was in flight (under m.mu)
+}
+
+type memInodeKey struct {
+	dev, ino uint64
+	mtimeNs  int64
+	size     int64
+}
+
+type memSyncFlight struct {
 	done chan struct{}
+	err  error
+}
+
+func memKeyOf(path string) (memInodeKey, os.FileInfo, error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return memInodeKey{}, nil, err
+	}
+	s, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return memInodeKey{}, st, nil
+	}
+	return memInodeKey{
+		dev:     uint64(s.Dev),
+		ino:     uint64(s.Ino),
+		mtimeNs: st.ModTime().UnixNano(),
+		size:    st.Size(),
+	}, st, nil
+}
+
+// isMemTainted reports whether path refers to a hard-linked mem inode whose fsync
+// already failed with errFsync.
+func (m *Manager) isMemTainted(path string) bool {
+	key, _, err := memKeyOf(path)
+	if err != nil || key.ino == 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.failedMem[key]
+}
+
+// fsyncMem serializes fsyncs of the same sealed mem inode across settleAfterDump,
+// syncSaved, and runSyncSnapshot, remembering errFsync for that inode and tainting
+// every VM and snapshot sharing it.
+func (m *Manager) fsyncMem(path string, syncFn func(string) (os.FileInfo, error)) (os.FileInfo, error) {
+	if syncFn == nil {
+		syncFn = fsyncFileInfo
+	}
+	key, st, err := memKeyOf(path)
+	if err != nil || key.ino == 0 {
+		return syncFn(path)
+	}
+	m.mu.Lock()
+	if m.failedMem[key] {
+		m.mu.Unlock()
+		return st, errFsync
+	}
+	if flight := m.memSyncs[key]; flight != nil {
+		m.mu.Unlock()
+		<-flight.done
+		return st, flight.err
+	}
+	if m.memSyncs == nil {
+		m.memSyncs = map[memInodeKey]*memSyncFlight{}
+	}
+	flight := &memSyncFlight{done: make(chan struct{})}
+	m.memSyncs[key] = flight
+	m.mu.Unlock()
+
+	info, serr := syncFn(path)
+
+	m.mu.Lock()
+	flight.err = serr
+	if errors.Is(serr, errFsync) {
+		if m.failedMem == nil {
+			m.failedMem = map[memInodeKey]bool{}
+		}
+		m.failedMem[key] = true
+	}
+	delete(m.memSyncs, key)
+	close(flight.done)
+	m.mu.Unlock()
+
+	if errors.Is(serr, errFsync) {
+		m.taintMemInode(key)
+	}
+	return info, serr
+}
+
+// taintMemInode propagates a kernel errFsync across all VMs (including direct fork
+// children) and saved snapshots sharing the same hard-linked mem inode.
+// Must be called with no VM lock, snapDirMu, or m.mu held.
+func (m *Manager) taintMemInode(key memInodeKey) {
+	m.mu.Lock()
+	vmIDs := make([]string, 0, len(m.vms))
+	for id := range m.vms {
+		vmIDs = append(vmIDs, id)
+	}
+	snapIDs := make([]string, 0, len(m.snaps))
+	for id := range m.snaps {
+		snapIDs = append(snapIDs, id)
+	}
+	m.mu.Unlock()
+
+	for _, id := range vmIDs {
+		k, _, err := memKeyOf(filepath.Join(m.root(id), memFile))
+		if err != nil || k != key {
+			continue
+		}
+		unlock := m.lock(id)
+		if k2, _, err := memKeyOf(filepath.Join(m.root(id), memFile)); err == nil && k2 == key {
+			if err := m.dropBase(id); err != nil {
+				log.Printf("%s: %v", id, err)
+			}
+			m.update(id, "", func(x *VM) {
+				x.DiffOK = false
+				if x.HasSnapshot {
+					x.SnapSynced, x.SyncFailed = false, true
+				}
+			})
+		}
+		unlock()
+	}
+
+	for _, id := range snapIDs {
+		k, _, err := memKeyOf(filepath.Join(m.snapDir(id), memFile))
+		if err != nil || k != key {
+			continue
+		}
+		m.snapDirMu.Lock()
+		m.mu.Lock()
+		cur, ok := m.snaps[id]
+		m.mu.Unlock()
+		if ok && (!cur.SyncFailed || !cur.Unsynced) {
+			if k2, _, err := memKeyOf(filepath.Join(m.snapDir(id), memFile)); err == nil && k2 == key {
+				cur.Unsynced, cur.SyncFailed = true, true
+				if err := writeJSONAtomic(filepath.Join(m.snapDir(id), "snap.json"), cur, 0o600); err != nil {
+					log.Printf("%s: %v", id, err)
+				} else {
+					m.mu.Lock()
+					if _, ok := m.snaps[id]; ok {
+						m.snaps[id] = cur
+						m.snapsChangedLocked()
+					}
+					m.mu.Unlock()
+				}
+			}
+		}
+		m.snapDirMu.Unlock()
+	}
 }
 
 // startSyncSnapshot ensures a background syncSnapshot is running for id,
@@ -325,13 +477,10 @@ func (m *Manager) startSyncSnapshot(id string) {
 		return
 	}
 	if inFlight := m.snapSyncs[id]; inFlight != nil {
+		// An earlier snapshot's sync is still finishing; flag it so finishSyncSnapshot
+		// re-checks and syncs the replacement before closing done (keeps waitSnapSyncs exact).
+		inFlight.resync = true
 		m.mu.Unlock()
-		// An earlier snapshot's sync is still finishing; wait for it and re-check
-		// so a replaced snapshot (Stop -> Start -> Stop) is never left unsynced.
-		go func() {
-			<-inFlight.done
-			m.syncSnapshot(id)
-		}()
 		return
 	}
 	if m.snapSyncs == nil {
@@ -402,7 +551,22 @@ func (m *Manager) finishSyncSnapshot(id string, call *snapSyncCall, syncFn func(
 		close(call.done)
 		m.mu.Unlock()
 	}()
-	m.runSyncSnapshot(id, syncFn)
+	for {
+		m.runSyncSnapshot(id, syncFn)
+		m.mu.Lock()
+		if !call.resync {
+			m.mu.Unlock()
+			return
+		}
+		call.resync = false
+		v, ok := m.vms[id]
+		if !ok || !v.HasSnapshot || v.SnapSynced || v.SyncFailed {
+			m.mu.Unlock()
+			return
+		}
+		syncFn = m.fsyncSnapFile
+		m.mu.Unlock()
+	}
 }
 
 func (m *Manager) runSyncSnapshot(id string, syncFn func(string) (os.FileInfo, error)) {
@@ -415,7 +579,14 @@ func (m *Manager) runSyncSnapshot(id string, syncFn func(string) (os.FileInfo, e
 	failed := false
 	for i, f := range []string{memFile, vmstate} {
 		m.waitBootQuiet(postDumpSyncBootWait)
-		info, err := syncFn(filepath.Join(root, f))
+		p := filepath.Join(root, f)
+		var info os.FileInfo
+		var err error
+		if f == memFile {
+			info, err = m.fsyncMem(p, syncFn)
+		} else {
+			info, err = syncFn(p)
+		}
 		if err != nil && !os.IsNotExist(err) { // else restored or deleted meanwhile
 			log.Printf("%s: %v", id, err)
 		}
@@ -453,7 +624,10 @@ func (m *Manager) settleAfterDump(v VM, generation uint64) {
 	})
 	failed := false
 	if m.dumpGeneration(v.ID) == generation {
-		if err := fsyncFile(filepath.Join(m.root(v.ID), memFile)); err != nil {
+		m.mu.Lock()
+		syncFn := m.fsyncSnapFile
+		m.mu.Unlock()
+		if _, err := m.fsyncMem(filepath.Join(m.root(v.ID), memFile), syncFn); err != nil {
 			log.Printf("%s: flush mem: %v", v.ID, err)
 			failed = errors.Is(err, errFsync)
 		}
@@ -543,7 +717,13 @@ func (m *Manager) syncSaved(s Snapshot) {
 	failed := false
 	for _, f := range []string{memFile, vmstate} {
 		m.waitBootQuiet(postDumpSyncBootWait)
-		_, err := syncFn(filepath.Join(dir, f))
+		p := filepath.Join(dir, f)
+		var err error
+		if f == memFile {
+			_, err = m.fsyncMem(p, syncFn)
+		} else {
+			_, err = syncFn(p)
+		}
 		if err != nil && !os.IsNotExist(err) { // else deleted meanwhile
 			log.Printf("%s: %v", s.ID, err)
 		}
@@ -795,7 +975,7 @@ func (m *Manager) createSnapshotOpts(ctx context.Context, vmID, name string, pen
 	if s.HasMem {
 		copyWS(m.vmDir(v.ID), dir)
 	}
-	s.Unsynced, s.SyncFailed = s.HasMem, s.HasMem && v.SyncFailed
+	s.Unsynced, s.SyncFailed = s.HasMem, s.HasMem && (v.SyncFailed || m.isMemTainted(filepath.Join(dir, memFile)))
 	if err == nil {
 		// No fsync here: 3-4 s behind a dump in writeback. syncSaved persists it.
 		if pending {

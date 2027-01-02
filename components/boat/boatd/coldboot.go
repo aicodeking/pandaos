@@ -48,7 +48,9 @@ func (m *Manager) bootColdInstead(ctx context.Context, v VM, p createPlan, cause
 	}
 	log.Printf("%s: create from the warm template failed, booting it from its disk instead: %v; its log ends: %q",
 		v.ID, cause, tailOf(filepath.Join(m.vmDir(v.ID), "firecracker.log"), 600))
-	os.RemoveAll(p.src) // maybe from another Firecracker or kernel: the next create boots cold
+	if !errors.Is(cause, errTemplateGone) {
+		m.evictWarm(p.src, p.srcInfo) // maybe from another Firecracker or kernel: the next create boots cold
+	}
 	defer m.bootIO()()
 	t := time.Now()
 	err := m.cleanForColdBoot(v)
@@ -66,7 +68,7 @@ func (m *Manager) bootColdInstead(ctx context.Context, v VM, p createPlan, cause
 // to the disk. v counts as being created meanwhile: a boatd that starts after a crash must not
 // take the half-made disk for a VM's.
 func (m *Manager) cleanForColdBoot(v VM) error {
-	now, err := m.update(v.ID, "", func(x *VM) { x.State, x.HasSnapshot, x.ExpiresAt = Creating, false, nil })
+	now, err := m.update(v.ID, "", func(x *VM) { x.State, x.HasSnapshot, x.SnapPending, x.ExpiresAt = Creating, false, false, nil })
 	if err != nil {
 		return err
 	}

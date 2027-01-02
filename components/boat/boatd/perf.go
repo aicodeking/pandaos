@@ -730,13 +730,37 @@ func (m *Manager) saveTemplate(ctx context.Context, image, size string) error {
 		err = writeJSONAtomic(filepath.Join(tmp, "warm.json"), map[string]string{"stamp": m.warmStamp(image)}, 0o600)
 	}
 	if err == nil {
+		m.warmMu.Lock()
 		os.RemoveAll(dst)
 		err = os.Rename(tmp, dst)
+		m.warmMu.Unlock()
 	}
 	if err != nil {
 		os.RemoveAll(tmp)
 	}
 	return err
+}
+
+// evictWarm removes dir only if it is still the same template directory (expected) that failed,
+// so a concurrent rebuild of a fresh template is never deleted.
+func (m *Manager) evictWarm(dir string, expected os.FileInfo) {
+	if dir == "" {
+		return
+	}
+	m.warmMu.Lock()
+	cur, err := os.Stat(dir)
+	if err != nil || (expected != nil && !os.SameFile(cur, expected)) {
+		m.warmMu.Unlock()
+		return
+	}
+	trash := fmt.Sprintf("%s.evict.%d", dir, time.Now().UnixNano())
+	if err := os.Rename(dir, trash); err != nil {
+		os.RemoveAll(dir)
+		m.warmMu.Unlock()
+		return
+	}
+	m.warmMu.Unlock()
+	os.RemoveAll(trash)
 }
 
 // ksmArgv wraps a launch in the prctl re-exec.

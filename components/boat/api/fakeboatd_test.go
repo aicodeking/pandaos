@@ -87,7 +87,8 @@ type fakeBoatd struct {
 	// (boatd failed after the VM was running, or its answer was lost).
 	failStartsAfterBoot int
 	// failStop: stops answer 500 and leave the VM as it is.
-	failStop bool
+	failStop    bool
+	failStopMsg string
 	// refuseStop: stops that are not forced answer 507 with this code, as on a full disk.
 	refuseStop string
 	// freshBoots: the VMs a start asked to cold-boot with "fresh_boot": true; like
@@ -413,7 +414,11 @@ func newFakeBoatd(t *testing.T) (*fakeBoatd, *httptest.Server) {
 			}
 		case "stop":
 			if f.failStop {
-				writeJSON(w, 500, map[string]string{"error": "stop failed"})
+				msg := f.failStopMsg
+				if msg == "" {
+					msg = "stop failed"
+				}
+				writeJSON(w, 500, map[string]string{"error": msg})
 				return
 			}
 			if f.refuseStop != "" && in["force"] != true {

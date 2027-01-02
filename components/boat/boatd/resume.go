@@ -416,7 +416,7 @@ func (m *Manager) mayHaveRunText(id string) string {
 // settleAdopted ends the trial of a live VM whose boatd died before its guest answered.
 // The caller holds v's lock.
 func (m *Manager) settleAdopted(v VM, done <-chan struct{}) {
-	if !exists(filepath.Join(m.root(v.ID), vmstate)) {
+	if !exists(filepath.Join(m.root(v.ID), vmstate)) && !exists(filepath.Join(m.root(v.ID), stateLoading)) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())

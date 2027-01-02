@@ -750,64 +750,72 @@ func writeErr(w http.ResponseWriter, r *http.Request, status int, code, msg stri
 	}})
 }
 
-// writeUpstream maps a boatd failure to a client error without leaking internals.
-func writeUpstream(w http.ResponseWriter, r *http.Request, err error) {
+// upstreamError classifies a boatd failure into a client-safe status, code and message
+// without leaking internal URLs, host paths or raw errors.
+func upstreamError(vmOK bool, err error) (status int, code, msg, retryAfter string, logMsg string) {
 	var be *boatdError
 	if errors.As(err, &be) {
-		msg := be.message()
-		if strings.HasPrefix(msg, guestPrefix) {
+		bmsg := be.message()
+		if strings.HasPrefix(bmsg, guestPrefix) {
 			// The VM's own agent refused: strip the internal prefix and keep the
 			// guest's message. Real boatd maps structured guest codes to 4xx.
-			clean := strings.TrimPrefix(msg, guestPrefix)
+			clean := strings.TrimPrefix(bmsg, guestPrefix)
 			switch {
 			case be.Status == http.StatusUnprocessableEntity || be.code() == "unsupported" || be.code() == "not_supported":
-				writeErr(w, r, http.StatusUnprocessableEntity, "not_supported", clean)
+				return http.StatusUnprocessableEntity, "not_supported", clean, "", ""
 			case be.Status == http.StatusBadRequest:
-				writeErr(w, r, http.StatusBadRequest, "bad_request", clean)
+				return http.StatusBadRequest, "bad_request", clean, "", ""
 			case be.Status == http.StatusForbidden:
-				writeErr(w, r, http.StatusForbidden, "permission_denied", clean)
+				return http.StatusForbidden, "permission_denied", clean, "", ""
 			case be.Status == http.StatusNotFound:
-				writeErr(w, r, http.StatusNotFound, "not_found", clean)
+				return http.StatusNotFound, "not_found", clean, "", ""
 			case be.Status == http.StatusConflict:
-				writeErr(w, r, http.StatusConflict, "conflict", clean)
+				return http.StatusConflict, "conflict", clean, "", ""
 			case be.Status/100 == 4:
-				writeErr(w, r, be.Status, "bad_request", clean)
+				return be.Status, "bad_request", clean, "", ""
 			default:
-				st, code := guestStatus(msg)
-				writeErr(w, r, st, code, clean)
+				st, c := guestStatus(bmsg)
+				return st, c, clean, "", ""
 			}
-			return
+		}
+		if nsCode, nsMsg := be.notStopped(); nsCode != "" {
+			return http.StatusInsufficientStorage, nsCode, nsMsg, "", err.Error()
 		}
 		switch {
-		case be.Status == http.StatusNotFound && info(r).vmOK:
-			writeErr(w, r, 404, "not_found", "not found")
+		case be.Status == http.StatusNotFound && vmOK:
+			return 404, "not_found", "not found", "", ""
 		case be.Status == http.StatusNotFound:
-			writeErr(w, r, 404, "not_found", "vm not found")
+			return 404, "not_found", "vm not found", "", ""
 		case be.Status == http.StatusTooManyRequests:
-			writeErr(w, r, 429, "quota_exceeded", msg)
+			return 429, "quota_exceeded", bmsg, "", ""
 		case be.Status == http.StatusConflict:
-			writeErr(w, r, 409, "conflict", msg)
+			return 409, "conflict", bmsg, "", ""
 		case be.Status == http.StatusServiceUnavailable && (be.code() == "no_ready_machine" || be.code() == "host_capacity"):
 			// The host is full (or, with fail_fast, still starting): the caller may retry later.
-			w.Header().Set("Retry-After", "10")
-			writeErr(w, r, 503, be.code(), msg)
+			return 503, be.code(), bmsg, "10", ""
 		case be.Status == http.StatusGatewayTimeout && be.code() == "resize_timeout":
 			// The disk is grown on the host, the guest's resize2fs did not finish: the
 			// same disk_gib again retries it (PROTOCOL.md resize).
-			writeErr(w, r, 504, "resize_timeout", msg)
-		case be.notStopped() != "":
-			log.Printf("%s: %v", info(r).id, err) // the reason names host paths
-			writeErr(w, r, http.StatusInsufficientStorage, "memory_not_saved", be.notStopped())
+			return 504, "resize_timeout", bmsg, "", ""
 		case be.Status/100 == 4:
-			writeErr(w, r, be.Status, "bad_request", msg)
+			return be.Status, "bad_request", bmsg, "", ""
 		default:
-			log.Printf("%s: %v", info(r).id, err)
-			writeErr(w, r, http.StatusBadGateway, "upstream_error", "vm manager error")
+			return http.StatusBadGateway, "upstream_error", "vm manager error", "", err.Error()
 		}
-		return
 	}
-	log.Printf("%s: boatd: %v", info(r).id, err)
-	writeErr(w, r, http.StatusBadGateway, "upstream_unavailable", "vm manager unavailable")
+	return http.StatusBadGateway, "upstream_unavailable", "vm manager unavailable", "", "boatd: " + err.Error()
+}
+
+// writeUpstream maps a boatd failure to a client error without leaking internals.
+func writeUpstream(w http.ResponseWriter, r *http.Request, err error) {
+	status, code, msg, retryAfter, logMsg := upstreamError(info(r).vmOK, err)
+	if logMsg != "" {
+		log.Printf("%s: %s", info(r).id, logMsg)
+	}
+	if retryAfter != "" {
+		w.Header().Set("Retry-After", retryAfter)
+	}
+	writeErr(w, r, status, code, msg)
 }
 
 // guestPrefix marks boatd's 502 for an error the guest agent answered.
